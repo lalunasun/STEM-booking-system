@@ -13,8 +13,9 @@
           <download-outlined />
           <span>User Guide</span>
         </a>
-        <a class="preview-link" href="/index/portal" target="_blank" rel="noopener noreferrer">Link</a>
+        <a class="preview-link" href="/index/mobile" target="_blank" rel="noopener noreferrer">Link</a>
         <span>{{ adminRoleLabel }}[{{ userStore.admin_user_name }}]</span>
+        <a class="header-action" @click="openPasswordModal">Change password</a>
         <a class="header-quit" @click="handleLogout">Log out</a>
       </div>
     </a-layout-header>
@@ -52,9 +53,9 @@
             <schedule-outlined/>
             <span>Course Adjustments</span>
           </a-menu-item>
-          <a-menu-item v-if="false" key="comment">
+          <a-menu-item key="comment">
             <comment-outlined/>
-            <span>Comment(St2)</span>
+            <span>Student Comments</span>
           </a-menu-item>
           <a-menu-item v-if="isAdminRole" key="user">
             <user-outlined/>
@@ -133,6 +134,27 @@
     </a-layout>
   </a-layout>
 
+  <a-modal
+    v-model:visible="passwordModal.visible"
+    title="Change password"
+    ok-text="Change password"
+    :confirm-loading="passwordModal.saving"
+    @ok="saveOwnPassword"
+    @cancel="resetPasswordModal"
+  >
+    <a-form layout="vertical">
+      <a-form-item label="Current password" required>
+        <a-input-password v-model:value="passwordModal.currentPassword" autocomplete="current-password" />
+      </a-form-item>
+      <a-form-item label="New password" required extra="Use at least 8 characters.">
+        <a-input-password v-model:value="passwordModal.newPassword" autocomplete="new-password" />
+      </a-form-item>
+      <a-form-item label="Confirm new password" required>
+        <a-input-password v-model:value="passwordModal.confirmPassword" autocomplete="new-password" />
+      </a-form-item>
+    </a-form>
+  </a-modal>
+
 </template>
 <script setup lang="ts">
 import {useRouter, useRoute} from 'vue-router'
@@ -159,9 +181,11 @@ import {
   DownloadOutlined
 } from '@ant-design/icons-vue';
 
-import {computed, ref, watch, onMounted, onUnmounted, nextTick} from 'vue';
+import {computed, reactive, ref, watch, onMounted, onUnmounted, nextTick} from 'vue';
 import {useUserStore} from "/@/store";
 import { listApi as listOrderApi } from '/@/api/admin/order';
+import { changeOwnPasswordApi } from '/@/api/admin/user';
+import { message } from 'ant-design-vue';
 
 const userStore = useUserStore();
 
@@ -170,11 +194,62 @@ const openKeys = ref<any[]>(['setup'])
 const collapsed = ref<boolean>(false)
 const newOrderCount = ref(0)
 const ORDER_BADGE_REFRESH_EVENT = 'admin-order-badge-refresh'
-const teacherAllowedRoutes = new Set(['schedule', 'classroom', 'lesson', 'student'])
+const teacherAllowedRoutes = new Set(['schedule', 'classroom', 'lesson', 'student', 'comment'])
 const setupRoutes = new Set(['course', 'thing', 'classification', 'tag', 'time', 'term'])
 const isTeacherRole = computed(() => userStore.admin_user_role === '2')
 const isAdminRole = computed(() => !isTeacherRole.value)
 const adminRoleLabel = computed(() => isTeacherRole.value ? 'Teacher' : 'Administrator')
+const passwordModal = reactive({
+  visible: false,
+  saving: false,
+  currentPassword: '',
+  newPassword: '',
+  confirmPassword: '',
+})
+
+const resetPasswordModal = () => {
+  passwordModal.visible = false
+  passwordModal.saving = false
+  passwordModal.currentPassword = ''
+  passwordModal.newPassword = ''
+  passwordModal.confirmPassword = ''
+}
+
+const openPasswordModal = () => {
+  resetPasswordModal()
+  passwordModal.visible = true
+}
+
+const saveOwnPassword = async () => {
+  if (!passwordModal.currentPassword || !passwordModal.newPassword || !passwordModal.confirmPassword) {
+    message.warning('Complete all password fields')
+    return
+  }
+  if (passwordModal.newPassword.length < 8) {
+    message.warning('New password must be at least 8 characters')
+    return
+  }
+  if (passwordModal.newPassword !== passwordModal.confirmPassword) {
+    message.warning('New passwords do not match')
+    return
+  }
+
+  passwordModal.saving = true
+  try {
+    await changeOwnPasswordApi({
+      current_password: passwordModal.currentPassword,
+      new_password: passwordModal.newPassword,
+      confirm_password: passwordModal.confirmPassword,
+    })
+    message.success('Password changed. Please log in again.')
+    resetPasswordModal()
+    await userStore.adminLogout()
+    router.push({ name: 'adminLogin' })
+  } catch (error: any) {
+    passwordModal.saving = false
+    message.error(error?.msg || 'Failed to change password')
+  }
+}
 
 const syncSidebarForViewport = () => {
   collapsed.value = window.innerWidth <= 768
@@ -324,6 +399,7 @@ const handleLogout = () => {
     border-color: #1890ff;
   }
 
+  .header-action,
   .header-quit {
     margin-left: 12px;
   }

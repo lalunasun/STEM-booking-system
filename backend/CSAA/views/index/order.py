@@ -2,6 +2,7 @@ import datetime
 from decimal import Decimal, InvalidOperation
 from datetime import timedelta
 
+from django.db import transaction
 from rest_framework.decorators import api_view, authentication_classes
 
 from CSAA import utils
@@ -42,6 +43,7 @@ def list_api(request):
 # 创建订单
 @api_view(['POST'])
 @authentication_classes([TokenAuthtication])  # 用户token验证
+@transaction.atomic
 def create(request):
     data = request.data.copy()
     # print(data['user'])
@@ -78,16 +80,21 @@ def create(request):
     data['return_time'] = return_time  # 设置结课时间
     # 定义日期字符串的格式
 
-    same_room_thing = Thing.objects.filter(tag=thing.tag, day=thing.day, time=thing.time)
-    counts = 0
-    for item in same_room_thing:
-        order = Order.objects.filter(thing=item,
-                                     status__in=['1', '2', '6', '8'])
-        counts = counts + order.count()
-    room_count = thing.tag.seat
-    room_count = int(room_count)
-    total_room_count = room_count - counts
-    if total_room_count == 0:
+    # Serialize bookings that share a physical room slot, then use the same
+    # confirmed-enrollment definition as the course catalogue.
+    same_room_thing_ids = list(
+        Thing.objects.select_for_update()
+        .filter(tag=thing.tag, day=thing.day, time=thing.time)
+        .values_list('id', flat=True)
+    )
+    counts = Order.objects.filter(
+        thing_id__in=same_room_thing_ids,
+        child__isnull=False,
+        status__in=[2, 6],
+        trial_package_requests__isnull=True,
+    ).count()
+    room_count = int(thing.tag.seat)
+    if room_count - counts <= 0:
         return APIResponse(code=1, msg=f'Class in this period is FULL')
 
     serializer = OrderSerializer(data=data)

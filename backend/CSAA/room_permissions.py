@@ -4,6 +4,7 @@ from django.db.models import Q
 
 from CSAA.models import AdminTrialSession, Course, Order, RoomCoursePermission, Tag, Term, Thing, Time
 from CSAA.time_slots import equivalent_time_ids, time_slot_key
+from CSAA.room_history import room_for_thing_on_date
 
 DAY_CODES = ('Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun')
 
@@ -26,7 +27,53 @@ def room_day_allowed_for_date(room_id, class_date):
         term__expect_time__date__lte=class_date,
         term__return_time__date__gte=class_date,
     ))
-    return not rules or any(day not in blocked_day_codes(rule) for rule in rules)
+    return not rules or all(day not in blocked_day_codes(rule) for rule in rules)
+
+
+def course_allowed_for_date(room_id, title, class_date):
+    catalog = Course.objects.filter(title__iexact=title).first()
+    if catalog and not catalog.active:
+        return False
+    rules = list(RoomCoursePermission.objects.filter(
+        room_id=room_id,
+        term__expect_time__date__lte=class_date,
+        term__return_time__date__gte=class_date,
+    ).prefetch_related('courses'))
+    if not rules:
+        return True
+    day = DAY_CODES[class_date.weekday()]
+    wanted = str(title or '').strip().casefold()
+    return all(
+        day not in blocked_day_codes(rule) and any(
+            course.active and (course.title or '').strip().casefold() == wanted
+            for course in rule.courses.all()
+        )
+        for rule in rules
+    )
+
+
+def effective_room_courses_for_date(class_date):
+    """Return the safe intersection of room permissions for a calendar date."""
+    day = DAY_CODES[class_date.weekday()]
+    rules_by_room = {}
+    rules = RoomCoursePermission.objects.filter(
+        term__expect_time__date__lte=class_date,
+        term__return_time__date__gte=class_date,
+    ).prefetch_related('courses')
+    for rule in rules:
+        allowed = {
+            (course.title or '').strip().casefold()
+            for course in rule.courses.all()
+            if course.active and course.title
+        }
+        if day in blocked_day_codes(rule):
+            allowed = set()
+        rules_by_room.setdefault(rule.room_id, []).append(allowed)
+
+    return {
+        room_id: set.intersection(*room_rules) if room_rules else set()
+        for room_id, room_rules in rules_by_room.items()
+    }
 
 
 def rooms_blocked_for_date(class_date):
@@ -40,7 +87,7 @@ def rooms_blocked_for_date(class_date):
         rules_by_room.setdefault(rule.room_id, []).append(rule)
     blocked = {
         room_id for room_id, room_rules in rules_by_room.items()
-        if room_rules and all(day in blocked_day_codes(rule) for rule in room_rules)
+        if any(day in blocked_day_codes(rule) for rule in room_rules)
     }
     if not blocked:
         return blocked
@@ -167,3 +214,33 @@ def protected_class_instances(things, as_of=None):
         if thing.title
         and thing.title.strip().casefold() in allowed_by_room.get(thing.tag_id, set())
     ]
+
+
+def allowed_empty_class_instances(things, class_date):
+    """Return empty class instances that are valid for every overlapping room rule."""
+    things = list(things)
+    resolved_rooms = {
+        thing.id: room_for_thing_on_date(thing, class_date)
+        for thing in things
+    }
+    room_ids = {room.id for room in resolved_rooms.values() if room}
+    if not room_ids:
+        return []
+
+    effective_courses = effective_room_courses_for_date(class_date)
+
+    inactive_titles = {
+        title.strip().casefold()
+        for title in Course.objects.filter(active=False).values_list('title', flat=True)
+        if title
+    }
+    allowed = []
+    for thing in things:
+        title = (thing.title or '').strip().casefold()
+        if not title or title in inactive_titles:
+            continue
+        room = resolved_rooms.get(thing.id)
+        room_id = room.id if room else None
+        if room_id not in effective_courses or title in effective_courses[room_id]:
+            allowed.append(thing)
+    return allowed

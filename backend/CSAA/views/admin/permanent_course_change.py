@@ -9,7 +9,7 @@ from rest_framework.decorators import api_view, authentication_classes
 from CSAA.auth.authentication import AdminTokenAuthtication
 from CSAA.course_conflicts import student_slot_conflict_on_date
 from CSAA.handler import APIResponse
-from CSAA.models import Lesson, Order, PermanentCourseChange, Tag, Thing, Time
+from CSAA.models import Course, Lesson, Order, PermanentCourseChange, Tag, Thing, Time
 from CSAA.room_permissions import candidate_classes, course_allowed
 from CSAA.time_slots import time_slot_key
 from CSAA.views.admin.daily_adjustment import _occupied_count
@@ -179,6 +179,32 @@ def options(request):
                     'first_class_date': first_date.strftime('%Y-%m-%d'),
                     'enrollment_end_date': end_date.strftime('%Y-%m-%d'),
                 })
+
+        # Room permissions can make a course available in an existing room/time
+        # even before a concrete Thing row has been created for that course.
+        # Include those virtual candidates so the date picker and slot picker
+        # use the same source of truth.
+        permitted_courses = Course.objects.filter(
+            active=True,
+            roomcoursepermission__term=source_order.term,
+        ).distinct()
+        for catalog_course in permitted_courses:
+            for day in DAY_INDEX:
+                key = (catalog_course.title.casefold(), day)
+                if key in seen:
+                    continue
+                candidates = candidate_classes(source_order.term, catalog_course.title, day)
+                if not candidates:
+                    continue
+                first_date = _first_class_date(candidates[0], effective_date)
+                if first_date and first_date <= end_date:
+                    seen.add(key)
+                    data.append({
+                        'class_name': catalog_course.title,
+                        'day': day,
+                        'first_class_date': first_date.strftime('%Y-%m-%d'),
+                        'enrollment_end_date': end_date.strftime('%Y-%m-%d'),
+                    })
         return APIResponse(code=0, msg='Query successful', data=data)
 
     target_day = next(day for day, index in DAY_INDEX.items() if index == effective_date.weekday())

@@ -1,5 +1,63 @@
 # Changelog
 
+## 2026-11-23
+
+- Unified the Room 3 split board to a green-only palette: Room 3A uses deep green, Room 3B uses green, and the unassigned section uses a light neutral green.
+- Removed empty-state text from Room 3A/3B; teacher and student labels now appear only when real assignments exist, while the column height remains stable.
+- Added auditable, date-aware room migrations. The confirmed Room 4 / Michael move to Library uses an effective date of 2026-09-08, includes both occupied and empty class sessions, preserves Room 4 in earlier schedule history, and keeps migrated class ownership with Michael for teacher reporting.
+- Added an optional class-session teacher field so mixed-teacher rooms such as Library do not inherit the wrong room-level teacher in reports.
+- Production deployment record:
+  - Deployed as `/home/ubuntu/deployments/csaa-room4-library-20261123-v1`.
+  - Pre-deployment and final cutover database backups are stored under `/home/ubuntu/backups/room4-library-20261123-101816` and passed SQLite integrity checks.
+  - Migration `0069_room_migration_and_class_teacher` applied successfully.
+  - Migration reference `room4-michael-to-library-2026` moved 85 class sessions: 84 available, 1 unavailable, 49 with enrollment records, and 36 empty. All 85 retain Michael as their class teacher.
+  - The existing Library class remained unchanged; four Room 4 course-permission rules were merged into Library without removing Library's existing settings.
+  - History verification resolved 2026-09-07 to Room 4 and 2026-09-08 to Library.
+  - Verification passed: Django check, 137 backend tests, frontend production build, HTTP pages/assets, Schedule API, Class Sessions API, teacher report, and active systemd service.
+
+## 2026-11-22
+
+- Added enrollment-level teacher and Room 3 section history without splitting the physical room:
+  - Each formal enrollment can now retain teacher, section, effective date, optional end date, and source note.
+  - The daily Schedule shows the active section and teacher beside each regularly enrolled student.
+  - Teacher enrollment/expiry reporting uses the active enrollment assignment first and keeps the existing room/day teacher setting as a fallback.
+  - Temporary daily reschedules do not change the student's regular teacher ownership.
+  - Room 3 remains one physical room with its existing shared capacity, attendance, comments, freezes, and room permissions.
+  - The normal Schedule view displays Room 3A and Room 3B as fixed side-by-side columns; adjustment mode retains course-based targets so drag/drop behavior is unchanged.
+  - Room 3 uses a compact 470px split layout with a 2px internal A/B divider; every independent room remains 230px wide.
+  - Unassigned or temporary Room 3 students appear in a separate highlighted area instead of being silently placed in either section.
+- Added a preview-first `sync_room3_split` command for the school-confirmed Tuesday-Friday Room 3 allocation:
+  - Base effective date is 2026-09-08.
+  - A student's assignment never starts before the student's actual enrollment or transfer start date.
+  - Consecutive enrollment records created by a course change retain the same confirmed teacher, preserving the full assignment history.
+  - Zachary-L2017 therefore begins the Room 3B/Harsh assignment on the actual Room 3 enrollment start date, 2026-11-24.
+  - Saturday, Sunday, and the separate Room 4-to-Library discussion are intentionally excluded from this change.
+- Added migration `0068_enrollment_teacher_assignment.py` and regression coverage for effective dates, Schedule output, and teacher report precedence.
+
+Verification required before production deployment:
+
+- Preview the confirmed AWS matches with `python manage.py sync_room3_split`.
+- Apply only when the preview has no unmatched or ambiguous rows using `python manage.py sync_room3_split --apply`.
+- Run Django checks/tests and the frontend production build.
+
+Production deployment record:
+
+- Deployed to AWS Lightsail on 2026-11-22 as `/home/ubuntu/deployments/csaa-room3-split-20261122-v1`.
+- Pre-deployment database and source backups were saved under `/home/ubuntu/backups/room3-split-20261122-20261122-054648`.
+- Migration `0068_enrollment_teacher_assignment` applied successfully.
+- The confirmed weekday allocation produced 47 enrollment-history assignments for 39 school-listed student/slot placements; the additional records preserve course-change history.
+- Local verification passed: Django check, 133 backend tests, and the frontend production build.
+- Production verification passed: service active; login, student, Schedule API, and teacher renewal report returned HTTP 200; Zachary-L2017 resolved to Room 3B / Harsh from 2026-11-24.
+- A follow-up AWS audit found three current/future weekday enrollment records outside the confirmed school split: Johnny-J2017 (Fri 18:00-19:00), Lucas-C2012 (Tue 16:00-17:00), and Winston-L2016 (Wed 18:00-19:00). Their section assignments remain intentionally blank pending school confirmation.
+- Added the school-confirmed Saturday and Sunday Room 3 teacher allocation received on 2026-11-22:
+  - Jayson and Tathony use Room 3A; Anna uses Room 3B.
+  - Frozen enrollments retain their section/teacher assignment while remaining hidden during the freeze period.
+  - The import supports reviewed partial application: uniquely matched records can be saved while unmatched schedule rows remain visibly unassigned.
+  - Deployed as `/home/ubuntu/deployments/csaa-room3-weekend-20261122-v3`; backup stored at `/home/ubuntu/backups/room3-weekend-20261122-20261122-061040`.
+  - The controlled import created 54 weekend/history assignments and refreshed 47 existing assignments, for 101 assignment-history records total.
+  - Post-deployment audit found six active/future records still intentionally unassigned: Johnny-J2017 (Fri 18:00-19:00), Lucas-C2012 (Tue 16:00-17:00), Winston-L2016 (Wed 18:00-19:00), Andres-W2016 (Sun 09:00-10:00), Anderson-L2015 (Sun 13:00-14:00), and Joshua-Z2015 (Sun 15:00-16:00).
+  - The latest school list places Anderson-L2015 and Andres-W2016 on Saturday 15:00-16:00, but their current active AWS enrollments remain on Sunday. No permanent course move was inferred or applied.
+
 ## 2026-06-25
 
 - Updated the requirements/design documents for the latest Schedule redesign and course adjustment rules:

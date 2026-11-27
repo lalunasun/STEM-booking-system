@@ -279,7 +279,7 @@ Status: `Passed`
 
 Purpose:
 
-Verify admin top bar `Link` opens the parent portal.
+Verify admin top bar `Link` opens the parent mobile portal.
 
 Steps:
 
@@ -288,12 +288,12 @@ Steps:
 
 Expected result:
 
-- Browser opens `/index/portal`.
+- Browser opens `/index/mobile`.
 - Parent portal loads.
 
 Notes:
 
-- The link is now a native anchor to `/index/portal`.
+- The link is a native anchor to `/index/mobile`; the legacy desktop portal remains available at `/index/portal`.
 
 ## TC-011 Hidden Unimplemented Admin Modules
 

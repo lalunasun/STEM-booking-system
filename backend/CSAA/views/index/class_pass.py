@@ -6,6 +6,7 @@ from rest_framework.decorators import api_view, authentication_classes
 from CSAA.auth.authentication import TokenAuthtication
 from CSAA.handler import APIResponse
 from CSAA.models import Child, ClassPass, ClassPassBooking, Thing, User
+from CSAA.room_permissions import course_allowed_for_date
 from CSAA.serializers import ClassPassBookingSerializer, ClassPassSerializer
 
 
@@ -110,6 +111,13 @@ def booking_create(request):
         expected_day = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'][requested_date.weekday()]
         if requested_class.day.lower() != expected_day.lower():
             return APIResponse(code=1, msg=f'This class meets on {requested_class.day}, not {expected_day}')
+    if requested_class.tag_id and not course_allowed_for_date(
+        requested_class.tag_id, requested_class.title, requested_date,
+    ):
+        return APIResponse(
+            code=1,
+            msg=f'{requested_class.title} is not available in {requested_class.tag.title} on this date',
+        )
 
     existing = ClassPassBooking.objects.filter(
         class_pass=class_pass,

@@ -138,6 +138,63 @@ class RoomPermissionTests(TestCase):
         lesson = next(item for item in result['data'] if item['class_name'] == 'Scratch')
         self.assertEqual(lesson['scheduled_students'][0]['name'], 'New student')
 
+    def test_ipad_hides_disallowed_empty_class_but_preserves_active_student(self):
+        scratch_thing = Thing.objects.create(
+            title='Scratch', tag=self.room, time=self.time, day='Tue', status='0',
+        )
+        Lesson.objects.create(thing=self.thing)
+        Lesson.objects.create(thing=scratch_thing)
+        self.save_rule([self.spike])
+
+        empty_schedule = self.client.get('/CSAA/admin/lesson/list', {
+            'date': '2026-09-08',
+        }).json()['data']
+        self.assertEqual(
+            [item['class_name'] for item in empty_schedule],
+            ['Spike'],
+        )
+
+        student = Child.objects.create(name='Existing Scratch student')
+        Order.objects.create(
+            order_number='PRESERVE001', child=student, thing=scratch_thing,
+            term=self.term, status=6, expect_time=self.term.expect_time,
+            return_time=self.term.return_time,
+        )
+        occupied_schedule = self.client.get('/CSAA/admin/lesson/list', {
+            'date': '2026-09-08',
+        }).json()['data']
+        scratch_lesson = next(
+            item for item in occupied_schedule if item['class_name'] == 'Scratch'
+        )
+        self.assertEqual(
+            scratch_lesson['scheduled_students'][0]['name'],
+            'Existing Scratch student',
+        )
+
+    def test_overlapping_term_cannot_reintroduce_disallowed_trial_course(self):
+        scratch_thing = Thing.objects.create(
+            title='Scratch', tag=self.room, time=self.time, day='Tue', status='0',
+        )
+        Lesson.objects.create(thing=scratch_thing)
+        self.save_rule([self.spike])
+        overlapping = Term.objects.create(
+            title='Overlapping term', expect_time=datetime.datetime(2026, 9, 1),
+            return_time=datetime.datetime(2026, 12, 31),
+        )
+        permissive_rule = RoomCoursePermission.objects.create(
+            room=self.room, term=overlapping, updated_by=self.admin,
+        )
+        permissive_rule.courses.add(self.scratch)
+
+        options = self.client.get('/CSAA/admin/trialBooking/options', {
+            'subject': 'Coding', 'date': '2026-09-08', 'mode': 'flexible',
+        }, **self.headers).json()['data']
+
+        self.assertNotIn(
+            ('Scratch', self.room.title),
+            {(item['course'], item['room']) for item in options},
+        )
+
     def test_admin_class_session_creates_schedule_lesson_and_rejects_duplicates(self):
         vex = Course.objects.get(title='VEX IQ')
         payload = {

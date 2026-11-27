@@ -14,21 +14,20 @@ from CSAA.models import (
     Child,
     Lesson,
     Order,
-    RoomCoursePermission,
     Tag,
-    Term,
     Thing,
     TrialRequest,
     User,
 )
 from CSAA.student_creation_audit import record_student_created
-from CSAA.room_permissions import blocked_day_codes
+from CSAA.room_permissions import course_allowed_for_date, effective_room_courses_for_date
 from CSAA.trial_packages import (
     TRIAL_PACKAGE_TEMPLATES,
     infer_trial_package_type,
     public_trial_package_templates,
     trial_package_label,
 )
+from CSAA.trial_conversion import trial_package_has_ended
 from CSAA.views.admin.daily_adjustment import _occupied_count
 
 
@@ -40,9 +39,21 @@ SUBJECT_COURSES = {
     'VEX IQ': {'VEX IQ'},
     'VEX V5': {'VEX V5'},
     'Spark Maths': {'Spark Maths'},
+    'Tech Innovator': {'Tech Innovator'},
 }
 DAY_CODES = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
 FLEXIBLE_SUBJECTS = set(SUBJECT_COURSES)
+TRIAL_TEACHERS = (
+    'Coco',
+    'Frieda',
+    'Harsh',
+    'Tathony',
+    'Jayson',
+    'Anna',
+    'Michael',
+    'David',
+    'Joe',
+)
 TRIAL_DAY_HOURS = {
     1: (datetime.time(16, 0), datetime.time(19, 0)),
     2: (datetime.time(16, 0), datetime.time(19, 0)),
@@ -72,7 +83,7 @@ def _time_range(lesson, session_date, duration_minutes=90):
         return None
 
 
-def _room_load_at(room, session_date, moment):
+def _room_load_at(room, session_date, moment, exclude_session_id=None):
     lessons = Lesson.objects.filter(
         thing__tag=room,
         thing__day=DAY_CODES[session_date.weekday()],
@@ -91,59 +102,36 @@ def _room_load_at(room, session_date, moment):
         if start <= moment < end and lesson.thing.time_id not in seen_times:
             seen_times.add(lesson.thing.time_id)
             regular_load += _occupied_count(lesson, session_date, include_admin_trial=False)
-    trial_load = AdminTrialSession.objects.filter(
+    trial_sessions = AdminTrialSession.objects.filter(
         Q(room=room) | Q(room__isnull=True, lesson__thing__tag=room),
         session_date=session_date,
         status='active',
         starts_at__lte=moment,
         ends_at__gt=moment,
-    ).count()
-    return regular_load + trial_load
-
-
-def _active_terms(session_date):
-    return Term.objects.filter(
-        expect_time__date__lte=session_date,
-        return_time__date__gte=session_date,
     )
+    if exclude_session_id:
+        trial_sessions = trial_sessions.exclude(id=exclude_session_id)
+    trial_load = trial_sessions.count()
+    return regular_load + trial_load
 
 
 def _allowed_room_courses(subject, session_date):
     course_titles = {
         title.casefold(): title for title in SUBJECT_COURSES.get(subject, set())
     }
-    day = DAY_CODES[session_date.weekday()]
-    rules = RoomCoursePermission.objects.filter(
-        term__in=_active_terms(session_date),
-        room__seat__gt=0,
-    ).select_related('room').prefetch_related('courses').distinct()
-    allowed = {}
-    for rule in rules:
-        if day in blocked_day_codes(rule):
-            continue
-        for course in rule.courses.all():
-            key = (course.title or '').strip().casefold()
-            if course.active and key in course_titles:
-                allowed[(rule.room_id, key)] = (rule.room, course.title)
-    return sorted(allowed.values(), key=lambda item: (item[1].casefold(), item[0].title.casefold()))
-
-
-def _course_allowed_for_date(room_id, course_title, session_date):
-    day = DAY_CODES[session_date.weekday()]
-    rules = list(RoomCoursePermission.objects.filter(
-        room_id=room_id,
-        term__in=_active_terms(session_date),
-    ).prefetch_related('courses'))
-    if not rules:
-        return True
-    wanted = course_title.strip().casefold()
-    return any(
-        day not in blocked_day_codes(rule) and any(
-            course.active and (course.title or '').strip().casefold() == wanted
-            for course in rule.courses.all()
-        )
-        for rule in rules
-    )
+    effective = effective_room_courses_for_date(session_date)
+    rooms = {
+        room.id: room
+        for room in Tag.objects.filter(id__in=effective, seat__gt=0)
+    }
+    allowed = [
+        (rooms[room_id], course_titles[title])
+        for room_id, titles in effective.items()
+        if room_id in rooms
+        for title in titles
+        if title in course_titles
+    ]
+    return sorted(allowed, key=lambda item: (item[1].casefold(), item[0].title.casefold()))
 
 
 def _parse_thing_range(thing):
@@ -175,11 +163,19 @@ def _existing_start_times(lesson, session_date, duration_minutes=90, start_inter
     if not lesson_range:
         return []
     lesson_start, lesson_end = lesson_range
+    duration = datetime.timedelta(minutes=duration_minutes)
+    lesson_start_dt = datetime.datetime.combine(session_date, lesson_start)
+    lesson_end_dt = datetime.datetime.combine(session_date, lesson_end)
+    keep_inside_configured_range = lesson_end_dt - lesson_start_dt >= duration
     return [
         start for start in _flexible_start_times(
             session_date, duration_minutes, start_interval_minutes,
         )
         if lesson_start <= start < lesson_end
+        and (
+            not keep_inside_configured_range
+            or datetime.datetime.combine(session_date, start) + duration <= lesson_end_dt
+        )
     ]
 
 
@@ -199,6 +195,7 @@ def _has_regular_class(room, session_date, start, end):
 
 def _flexible_options(
     subject, session_date, duration_minutes=90, course_filter='', start_interval_minutes=30,
+    student=None, exclude_session_id=None,
 ):
     if subject not in FLEXIBLE_SUBJECTS:
         return []
@@ -223,14 +220,23 @@ def _flexible_options(
                 'room': room.title,
                 'start': start.strftime('%H:%M'),
                 'end': end.strftime('%H:%M'),
-                'remaining': _remaining(room, session_date, start, end),
+                'remaining': _remaining(
+                    room, session_date, start, end,
+                    exclude_session_id=exclude_session_id,
+                ),
+                'student_conflict': _student_has_conflict(
+                    student, session_date, start, end,
+                    exclude_session_id=exclude_session_id,
+                ) if student else False,
                 'has_regular_class': has_regular_class,
                 'teacher_confirmation_required': not has_regular_class,
             })
     return data
 
 
-def _remaining(room, session_date, start, end, extra_sessions=()):
+def _remaining(
+    room, session_date, start, end, extra_sessions=(), exclude_session_id=None,
+):
     if not room.seat:
         return 0
     current = datetime.datetime.combine(session_date, start)
@@ -243,18 +249,28 @@ def _remaining(room, session_date, start, end, extra_sessions=()):
             item['start'] <= moment < item['end']
             for item in extra_sessions
         )
-        remaining = min(remaining, int(room.seat) - _room_load_at(room, session_date, moment) - extra)
+        remaining = min(
+            remaining,
+            int(room.seat) - _room_load_at(
+                room, session_date, moment, exclude_session_id=exclude_session_id,
+            ) - extra,
+        )
         current += datetime.timedelta(minutes=15)
     return remaining
 
 
-def _student_has_conflict(student, session_date, start, end, extra_sessions=()):
+def _student_has_conflict(
+    student, session_date, start, end, extra_sessions=(), exclude_session_id=None,
+):
     if any(item['date'] == session_date and item['start'] < end and item['end'] > start for item in extra_sessions):
         return True
-    if AdminTrialSession.objects.filter(
+    trial_sessions = AdminTrialSession.objects.filter(
         student=student, session_date=session_date, status='active',
         starts_at__lt=end, ends_at__gt=start,
-    ).exists():
+    )
+    if exclude_session_id:
+        trial_sessions = trial_sessions.exclude(id=exclude_session_id)
+    if trial_sessions.exists():
         return True
     orders = Order.objects.filter(
         child=student, status=6, thing__day=DAY_CODES[session_date.weekday()],
@@ -289,6 +305,65 @@ def _student_has_conflict(student, session_date, start, end, extra_sessions=()):
     return False
 
 
+def _subject_for_course(course_name):
+    return next((
+        subject for subject, courses in SUBJECT_COURSES.items()
+        if course_name in courses
+    ), None)
+
+
+def _session_duration(session):
+    return int((
+        datetime.datetime.combine(session.session_date, session.ends_at)
+        - datetime.datetime.combine(session.session_date, session.starts_at)
+    ).total_seconds() // 60)
+
+
+def _session_package_spec(session):
+    package_sessions = list(
+        AdminTrialSession.objects.filter(package_key=session.package_key)
+        .select_related('lesson__thing')
+        .order_by('session_index')
+    )
+    signatures = [
+        (
+            item.course_name or (item.lesson.thing.title if item.lesson_id else ''),
+            _session_duration(item),
+        )
+        for item in package_sessions
+    ]
+    template = TRIAL_PACKAGE_TEMPLATES.get(infer_trial_package_type(signatures), {})
+    specs = template.get('sessions', [])
+    if 0 < session.session_index <= len(specs):
+        return specs[session.session_index - 1]
+    return {}
+
+
+def _session_can_reschedule(session):
+    if (
+        session.status != 'active'
+        or session.converted_time
+        or session.outcome_status not in ('pending', 'follow_up')
+    ):
+        return False
+    current = _local_now()
+    session_start = datetime.datetime.combine(session.session_date, session.starts_at)
+    return session_start > current
+
+
+def _future_option(option, session_date):
+    current = _local_now()
+    start = datetime.time.fromisoformat(option['start'])
+    return datetime.datetime.combine(session_date, start) > current
+
+
+def _local_now():
+    current = timezone.now()
+    if timezone.is_aware(current):
+        current = timezone.localtime(current)
+    return current.replace(tzinfo=None)
+
+
 @api_view(['GET'])
 @authentication_classes([AdminTokenAuthtication])
 def templates(request):
@@ -301,35 +376,70 @@ def templates(request):
 
 @api_view(['GET'])
 @authentication_classes([AdminTokenAuthtication])
+def teachers(request):
+    return APIResponse(code=0, msg='Query successful', data=list(TRIAL_TEACHERS))
+
+
+@api_view(['GET'])
+@authentication_classes([AdminTokenAuthtication])
 def options(request):
     session_date = parse_date(request.GET.get('date', ''))
     subject = request.GET.get('subject', '')
+    reschedule_session = None
+    exclude_session_id = None
+    student = None
+    if request.GET.get('session_id'):
+        try:
+            reschedule_session = AdminTrialSession.objects.select_related(
+                'student', 'lesson__thing',
+            ).get(id=int(request.GET['session_id']))
+        except (AdminTrialSession.DoesNotExist, TypeError, ValueError):
+            return APIResponse(code=1, msg='Trial session does not exist')
+        if request.GET.get('student_id') and str(reschedule_session.student_id) != str(request.GET['student_id']):
+            return APIResponse(code=1, msg='Trial session does not belong to this student')
+        if not _session_can_reschedule(reschedule_session):
+            return APIResponse(code=1, msg='Only a future active trial session can be rescheduled')
+        course_filter = reschedule_session.course_name or (
+            reschedule_session.lesson.thing.title if reschedule_session.lesson_id else ''
+        )
+        subject = _subject_for_course(course_filter)
+        session_spec = _session_package_spec(reschedule_session)
+        duration_minutes = _session_duration(reschedule_session)
+        start_interval_minutes = int(session_spec.get('start_interval') or 30)
+        student = reschedule_session.student
+        exclude_session_id = reschedule_session.id
     if not session_date or subject not in SUBJECT_COURSES:
         return APIResponse(code=1, msg='Select a valid subject and date')
-    try:
-        duration_minutes = int(request.GET.get('duration') or 90)
-    except (TypeError, ValueError):
-        return APIResponse(code=1, msg='Select a valid trial duration')
+    if not reschedule_session:
+        try:
+            duration_minutes = int(request.GET.get('duration') or 90)
+        except (TypeError, ValueError):
+            return APIResponse(code=1, msg='Select a valid trial duration')
     if duration_minutes not in (60, 90, 120):
         return APIResponse(code=1, msg='Select a valid trial duration')
-    try:
-        start_interval_minutes = int(request.GET.get('start_interval') or 30)
-    except (TypeError, ValueError):
-        return APIResponse(code=1, msg='Select a valid trial start interval')
+    if not reschedule_session:
+        try:
+            start_interval_minutes = int(request.GET.get('start_interval') or 30)
+        except (TypeError, ValueError):
+            return APIResponse(code=1, msg='Select a valid trial start interval')
     if start_interval_minutes not in (30, 60):
         return APIResponse(code=1, msg='Select a valid trial start interval')
-    course_filter = str(request.GET.get('course') or '').strip()
+    if not reschedule_session:
+        course_filter = str(request.GET.get('course') or '').strip()
     if course_filter and course_filter not in SUBJECT_COURSES[subject]:
         return APIResponse(code=1, msg='Selected course does not match this trial subject')
     mode = request.GET.get('mode', 'existing')
     if mode == 'flexible':
         if subject not in FLEXIBLE_SUBJECTS:
             return APIResponse(code=1, msg='Flexible trial slots are not available for this subject')
-        return APIResponse(code=0, msg='Query successful', data=_flexible_options(
+        data = _flexible_options(
             subject, session_date, duration_minutes, course_filter, start_interval_minutes,
-        ))
-    student = None
-    if request.GET.get('student_id'):
+            student=student, exclude_session_id=exclude_session_id,
+        )
+        if reschedule_session:
+            data = [item for item in data if _future_option(item, session_date)]
+        return APIResponse(code=0, msg='Query successful', data=data)
+    if not student and request.GET.get('student_id'):
         try:
             student = Child.objects.get(id=int(request.GET['student_id']))
         except (Child.DoesNotExist, TypeError, ValueError):
@@ -345,7 +455,7 @@ def options(request):
     for lesson in lessons:
         if course_filter and lesson.thing.title != course_filter:
             continue
-        if not _course_allowed_for_date(
+        if not course_allowed_for_date(
             lesson.thing.tag_id, lesson.thing.title, session_date,
         ):
             continue
@@ -364,9 +474,17 @@ def options(request):
                 'start': start.strftime('%H:%M'),
                 'end': end.strftime('%H:%M'),
                 'duration': duration_minutes,
-                'remaining': _remaining(lesson.thing.tag, session_date, start, end),
-                'student_conflict': _student_has_conflict(student, session_date, start, end) if student else False,
+                'remaining': _remaining(
+                    lesson.thing.tag, session_date, start, end,
+                    exclude_session_id=exclude_session_id,
+                ),
+                'student_conflict': _student_has_conflict(
+                    student, session_date, start, end,
+                    exclude_session_id=exclude_session_id,
+                ) if student else False,
             })
+    if reschedule_session:
+        data = [item for item in data if _future_option(item, session_date)]
     return APIResponse(code=0, msg='Query successful', data=data)
 
 
@@ -377,12 +495,22 @@ def list_api(request):
     if not student_id:
         return APIResponse(code=1, msg='Student is required')
     sessions = AdminTrialSession.objects.filter(student_id=student_id).select_related(
-        'lesson__thing__tag', 'lesson__thing__time', 'room'
+        'lesson__thing__tag', 'lesson__thing__time', 'room', 'converted_order'
     ).order_by('-created_time', 'session_index')
     packages = {}
     for item in sessions:
         key = str(item.package_key)
-        package = packages.setdefault(key, {'package_key': key, 'status': item.status, 'sessions': []})
+        package = packages.setdefault(key, {
+            'package_key': key,
+            'status': item.status,
+            'converted': bool(item.converted_time),
+            'converted_time': item.converted_time.isoformat() if item.converted_time else None,
+            'converted_order_id': item.converted_order_id,
+            'outcome_status': 'converted' if item.converted_time else item.outcome_status,
+            'outcome_note': item.outcome_note,
+            'outcome_time': item.outcome_time.isoformat() if item.outcome_time else None,
+            'sessions': [],
+        })
         thing = item.lesson.thing if item.lesson_id else None
         package['sessions'].append({
             'session_index': item.session_index,
@@ -396,6 +524,14 @@ def list_api(request):
             ).total_seconds() // 60),
             'booking_mode': item.booking_mode,
             'teacher_confirmation_required': item.teacher_confirmation_required,
+            'session_id': item.id,
+            'teacher_name': item.teacher_name,
+            'can_reschedule': _session_can_reschedule(item),
+            'bonus_status': (
+                'eligible' if item.converted_time and item.teacher_name
+                else 'teacher_required' if item.converted_time
+                else 'not_eligible'
+            ),
         })
     data = list(packages.values())
     for package in data:
@@ -407,7 +543,217 @@ def list_api(request):
         package_type = infer_trial_package_type(signatures)
         package['package_type'] = package_type
         package['package_label'] = trial_package_label(package_type)
+        package_sessions = list(sessions.filter(package_key=package['package_key']))
+        package['trial_ended'] = trial_package_has_ended(package_sessions)
     return APIResponse(code=0, msg='Query successful', data=data)
+
+
+@api_view(['POST'])
+@authentication_classes([AdminTokenAuthtication])
+@transaction.atomic
+def reschedule(request):
+    try:
+        session = AdminTrialSession.objects.select_for_update().select_related(
+            'student', 'lesson__thing__tag', 'lesson__thing__time', 'room',
+        ).get(id=int(request.data.get('session_id')))
+    except (AdminTrialSession.DoesNotExist, TypeError, ValueError):
+        return APIResponse(code=1, msg='Trial session does not exist')
+    if not _session_can_reschedule(session):
+        return APIResponse(code=1, msg='Only a future active trial session can be rescheduled')
+
+    course_name = session.course_name or (
+        session.lesson.thing.title if session.lesson_id else ''
+    )
+    subject = _subject_for_course(course_name)
+    if not subject:
+        return APIResponse(code=1, msg='This trial course cannot be rescheduled')
+    session_date = parse_date(str(request.data.get('date') or ''))
+    if not session_date:
+        return APIResponse(code=1, msg='Select a valid date')
+    duration_minutes = _session_duration(session)
+    session_spec = _session_package_spec(session)
+    start_interval_minutes = int(session_spec.get('start_interval') or 30)
+    mode = str(request.data.get('mode') or 'existing')
+
+    try:
+        start = datetime.time.fromisoformat(
+            str(request.data.get('start') or '').strip().zfill(5)
+        )
+    except ValueError:
+        return APIResponse(code=1, msg='Select a valid trial start time')
+    end_dt = datetime.datetime.combine(session_date, start) + datetime.timedelta(
+        minutes=duration_minutes,
+    )
+    current = _local_now()
+    if end_dt.date() != session_date or datetime.datetime.combine(session_date, start) <= current:
+        return APIResponse(code=1, msg='Select a future trial time')
+    end = end_dt.time()
+
+    if mode == 'flexible':
+        try:
+            room_id = int(request.data.get('room_id'))
+        except (TypeError, ValueError):
+            return APIResponse(code=1, msg='Selected flexible trial slot is not available')
+        candidates = [
+            room for room, allowed_course in _allowed_room_courses(subject, session_date)
+            if room.id == room_id and allowed_course.casefold() == course_name.casefold()
+        ]
+        if len(candidates) != 1 or start not in _flexible_start_times(
+            session_date, duration_minutes, start_interval_minutes,
+        ):
+            return APIResponse(code=1, msg='Selected flexible trial slot is not available')
+        room = candidates[0]
+        lesson = None
+        teacher_confirmation_required = not _has_regular_class(
+            room, session_date, start, end,
+        )
+    elif mode == 'existing':
+        try:
+            lesson = Lesson.objects.select_related('thing__tag', 'thing__time').get(
+                id=int(request.data.get('lesson_id')), thing__status='0',
+            )
+        except (Lesson.DoesNotExist, TypeError, ValueError):
+            return APIResponse(code=1, msg='Selected trial class does not exist')
+        if (
+            lesson.thing.title.casefold() != course_name.casefold()
+            or lesson.thing.day != DAY_CODES[session_date.weekday()]
+            or start not in _existing_start_times(
+                lesson, session_date, duration_minutes, start_interval_minutes,
+            )
+        ):
+            return APIResponse(code=1, msg='Selected class does not match this trial session')
+        if not lesson.thing.tag_id or not course_allowed_for_date(
+            lesson.thing.tag_id, lesson.thing.title, session_date,
+        ):
+            return APIResponse(code=1, msg='This course is not allowed in the selected room')
+        room = lesson.thing.tag
+        teacher_confirmation_required = False
+    else:
+        return APIResponse(code=1, msg='Select a valid booking method')
+
+    Tag.objects.select_for_update().get(id=room.id)
+    if _remaining(
+        room, session_date, start, end, exclude_session_id=session.id,
+    ) < 1:
+        return APIResponse(code=1, msg=f'{room.title} is full during this trial session')
+    if _student_has_conflict(
+        session.student, session_date, start, end,
+        exclude_session_id=session.id,
+    ):
+        return APIResponse(code=1, msg='The student already has another class at this time')
+
+    session.lesson = lesson
+    session.room = room
+    session.course_name = course_name
+    session.booking_mode = mode
+    session.teacher_confirmation_required = teacher_confirmation_required
+    session.session_date = session_date
+    session.starts_at = start
+    session.ends_at = end
+    session.save(update_fields=[
+        'lesson', 'room', 'course_name', 'booking_mode',
+        'teacher_confirmation_required', 'session_date', 'starts_at', 'ends_at',
+    ])
+    return APIResponse(code=0, msg='Trial session rescheduled', data={
+        'session_id': session.id,
+        'date': session.session_date.strftime('%Y-%m-%d'),
+        'course': session.course_name,
+        'room': room.title,
+        'time': f'{session.starts_at.strftime("%H:%M")}-{session.ends_at.strftime("%H:%M")}',
+        'booking_mode': session.booking_mode,
+        'teacher_name': session.teacher_name,
+    })
+
+
+@api_view(['GET'])
+@authentication_classes([AdminTokenAuthtication])
+def report(request):
+    sessions = AdminTrialSession.objects.select_related(
+        'student', 'lesson__thing__tag', 'room', 'converted_order__thing'
+    ).order_by('-session_date', '-ends_at', 'package_key', 'session_index')
+    packages = {}
+    for session in sessions:
+        key = str(session.package_key)
+        package = packages.setdefault(key, {
+            'package_key': key,
+            'student_id': session.student_id,
+            'student_name': session.student.name,
+            'status': session.status,
+            'outcome_status': 'converted' if session.converted_time else session.outcome_status,
+            'outcome_note': session.outcome_note,
+            'outcome_time': (
+                session.outcome_time.strftime('%Y-%m-%d %H:%M')
+                if session.outcome_time else None
+            ),
+            'converted_course': (
+                session.converted_order.thing.title
+                if session.converted_order_id and session.converted_order.thing_id else None
+            ),
+            'converted_order_id': session.converted_order_id,
+            'sessions': [],
+        })
+        thing = session.lesson.thing if session.lesson_id else None
+        room = session.room or (thing.tag if thing else None)
+        course_name = session.course_name or (thing.title if thing else 'Trial')
+        duration = int((
+            datetime.datetime.combine(session.session_date, session.ends_at)
+            - datetime.datetime.combine(session.session_date, session.starts_at)
+        ).total_seconds() // 60)
+        package['sessions'].append({
+            'session_id': session.id,
+            'session_index': session.session_index,
+            'date': session.session_date.strftime('%Y-%m-%d'),
+            'time': f'{session.starts_at.strftime("%H:%M")}-{session.ends_at.strftime("%H:%M")}',
+            'course': course_name,
+            'room': room.title if room else '',
+            'teacher_name': session.teacher_name,
+            'duration': duration,
+            '_object': session,
+        })
+
+    rows = []
+    for package in packages.values():
+        package['sessions'].sort(key=lambda item: item['session_index'])
+        session_objects = [item.pop('_object') for item in package['sessions']]
+        signatures = [(item['course'], item['duration']) for item in package['sessions']]
+        package_type = infer_trial_package_type(signatures)
+        package['package_label'] = trial_package_label(package_type)
+        package['first_session_date'] = min(item['date'] for item in package['sessions'])
+        package['last_session_date'] = max(item['date'] for item in package['sessions'])
+        package['trial_ended'] = trial_package_has_ended(session_objects)
+        package['ready_for_outcome'] = (
+            package['status'] == 'active'
+            and package['trial_ended']
+            and package['outcome_status'] in ('pending', 'follow_up')
+        )
+        package['teachers'] = list(dict.fromkeys(
+            item['teacher_name'] for item in package['sessions'] if item['teacher_name']
+        ))
+        package['missing_teacher_count'] = sum(
+            1 for item in package['sessions'] if not item['teacher_name']
+        )
+        rows.append(package)
+
+    rows.sort(key=lambda item: (item['last_session_date'], item['student_name']), reverse=True)
+    included = [row for row in rows if row['status'] != 'canceled']
+    converted = sum(row['outcome_status'] == 'converted' for row in included)
+    not_converted = sum(row['outcome_status'] == 'not_converted' for row in included)
+    decided = converted + not_converted
+    summary = {
+        'total_students': len({row['student_id'] for row in included}),
+        'total_packages': len(included),
+        'converted': converted,
+        'not_converted': not_converted,
+        'follow_up': sum(row['outcome_status'] == 'follow_up' for row in included),
+        'pending': sum(row['outcome_status'] == 'pending' for row in included),
+        'canceled': sum(row['status'] == 'canceled' for row in rows),
+        'decided': decided,
+        'conversion_rate': round(converted * 100 / decided, 1) if decided else None,
+    }
+    return APIResponse(code=0, msg='Query successful', data={
+        'summary': summary,
+        'rows': rows,
+    })
 
 
 @api_view(['POST'])
@@ -441,6 +787,9 @@ def create(request):
     note = str(request.data.get('note') or '').strip()[:500]
     prepared = []
     for item, session_spec in zip(sessions, expected_sessions):
+        teacher_name = str(item.get('teacher_name') or '').strip()
+        if teacher_name and teacher_name not in TRIAL_TEACHERS:
+            return APIResponse(code=1, msg='Select a teacher from the trial teacher list')
         session_date = parse_date(str(item.get('date') or ''))
         mode = str(item.get('mode') or 'existing')
         duration_minutes = int(session_spec['duration'])
@@ -491,6 +840,7 @@ def create(request):
                 'start': start,
                 'end': end,
                 'teacher_confirmation_required': not _has_regular_class(room, session_date, start, end),
+                'teacher_name': teacher_name,
             })
             continue
         try:
@@ -513,7 +863,7 @@ def create(request):
             return APIResponse(code=1, msg='Selected class does not match the trial subject')
         if required_course and lesson.thing.title.casefold() != required_course.casefold():
             return APIResponse(code=1, msg='Selected class does not match the trial package')
-        if not _course_allowed_for_date(
+        if not course_allowed_for_date(
             lesson.thing.tag_id, lesson.thing.title, session_date,
         ):
             return APIResponse(
@@ -558,6 +908,7 @@ def create(request):
             'start': start,
             'end': end,
             'teacher_confirmation_required': False,
+            'teacher_name': teacher_name,
         })
 
     list(Tag.objects.select_for_update().filter(id__in=sorted({item['room_id'] for item in prepared})))
@@ -585,6 +936,7 @@ def create(request):
             course_name=item['course_name'],
             booking_mode=item['mode'],
             teacher_confirmation_required=item['teacher_confirmation_required'],
+            teacher_name=item['teacher_name'],
             session_date=item['date'],
             starts_at=item['start'],
             ends_at=item['end'],
@@ -593,6 +945,69 @@ def create(request):
         )
     return APIResponse(code=0, msg='Trial student and package created', data={
         'package_key': str(package_key), 'student_id': student.id,
+    })
+
+
+@api_view(['POST'])
+@authentication_classes([AdminTokenAuthtication])
+def update_teacher(request):
+    teacher_name = str(request.data.get('teacher_name') or '').strip()
+    if teacher_name and teacher_name not in TRIAL_TEACHERS:
+        return APIResponse(code=1, msg='Select a teacher from the trial teacher list')
+    try:
+        session = AdminTrialSession.objects.get(pk=request.data.get('session_id'))
+    except (AdminTrialSession.DoesNotExist, TypeError, ValueError):
+        return APIResponse(code=1, msg='Trial session does not exist')
+    session.teacher_name = teacher_name
+    session.save(update_fields=['teacher_name'])
+    return APIResponse(code=0, msg='Trial teacher saved', data={
+        'session_id': session.id,
+        'teacher_name': session.teacher_name,
+        'bonus_status': (
+            'eligible' if session.converted_time and session.teacher_name
+            else 'teacher_required' if session.converted_time
+            else 'not_eligible'
+        ),
+    })
+
+
+@api_view(['POST'])
+@authentication_classes([AdminTokenAuthtication])
+@transaction.atomic
+def record_outcome(request):
+    try:
+        package_key = uuid.UUID(str(request.data.get('package_key')))
+    except (TypeError, ValueError):
+        return APIResponse(code=1, msg='Invalid trial package')
+    outcome_status = str(request.data.get('outcome_status') or '').strip()
+    if outcome_status not in ('not_converted', 'follow_up'):
+        return APIResponse(code=1, msg='Select Not converted or Follow-up')
+    note = str(request.data.get('note') or '').strip()
+    if len(note) > 500:
+        return APIResponse(code=1, msg='Outcome note must be 500 characters or fewer')
+    sessions = list(
+        AdminTrialSession.objects.select_for_update()
+        .filter(package_key=package_key, status='active')
+        .order_by('session_index')
+    )
+    if not sessions:
+        return APIResponse(code=1, msg='Active trial package does not exist')
+    if any(session.converted_time for session in sessions):
+        return APIResponse(code=1, msg='This trial student is already converted')
+    if not trial_package_has_ended(sessions):
+        return APIResponse(code=1, msg='The final trial session has not ended yet')
+    recorded_time = timezone.now()
+    AdminTrialSession.objects.filter(package_key=package_key).update(
+        outcome_status=outcome_status,
+        outcome_note=note,
+        outcome_recorded_by=request.user,
+        outcome_time=recorded_time,
+    )
+    return APIResponse(code=0, msg='Trial outcome saved', data={
+        'package_key': str(package_key),
+        'outcome_status': outcome_status,
+        'outcome_note': note,
+        'outcome_time': recorded_time.isoformat(),
     })
 
 

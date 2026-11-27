@@ -17,7 +17,7 @@ const constantRouterMap = [
   {
     path: '/index',
     name: 'index',
-    redirect: '/index/portal',
+    redirect: '/index/mobile',
     component: () => import('/@/views/index/index.vue'),
     children: [
       {
@@ -167,6 +167,7 @@ const constantRouterMap = [
 
       { path: 'user', name: 'user', component: () => import('/@/views/admin/user.vue') },
       { path: 'student', name: 'student', component: () => import('/@/views/admin/student.vue') },
+      { path: 'comments', name: 'comment', component: () => import('/@/views/admin/comments.vue') },
       { path: 'classification', name: 'classification', component: () => import('/@/views/admin/classification.vue') },
       { path: 'tag', name: 'tag', component: () => import('/@/views/admin/tag.vue') },
 

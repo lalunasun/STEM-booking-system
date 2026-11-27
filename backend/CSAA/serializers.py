@@ -5,16 +5,23 @@ from zoneinfo import ZoneInfo
 from django.db.models import Q
 from rest_framework import serializers
 from CSAA.time_slots import normalized_time_range
+from CSAA.teacher_assignments import assignment_for_order
 from CSAA.trial_packages import infer_trial_package_type, trial_package_label
+from CSAA.room_history import room_for_thing_on_date
 
 from CSAA.models import Thing, Classification, Course, Tag, User, Comment, LoginLog, Order, OpLog, \
-    Ad, Notice, ErrorLog, Lesson, Time, Term, Child, CourseAdjustment, TrialRequest, AdminTrialSession, StudentLessonNote, SystemSetting, DailyStudentAdjustment, StudentComment, ClassPass, ClassPassBooking
+    Ad, Notice, ErrorLog, Lesson, Time, Term, Child, CourseAdjustment, CourseFreeze, TrialRequest, AdminTrialSession, StudentLessonNote, SystemSetting, DailyStudentAdjustment, StudentAttendance, StudentComment, ClassPass, ClassPassBooking
 
 
 def is_dashboard_test_student(name):
     """Keep seeded parent/demo records out of staff schedule dashboards."""
     value = str(name or '').strip().lower()
     return 'parent' in value or 'demo' in value
+
+
+class NormalizedTimeReadOnlyField(serializers.ReadOnlyField):
+    def to_representation(self, value):
+        return normalized_time_range(value) or value
 
 
 # 课程信息序列化
@@ -25,7 +32,7 @@ class ThingSerializer(serializers.ModelSerializer):
     这意味着这title字段不能被更新或创建。
     """
     classification_title = serializers.ReadOnlyField(source='classification.title')
-    time_title = serializers.ReadOnlyField(source='time.time')
+    time_title = NormalizedTimeReadOnlyField(source='time.time')
     room_name = serializers.ReadOnlyField(source='tag.title')
     room_capacity = serializers.ReadOnlyField(source='tag.seat')
     enrolled_count = serializers.SerializerMethodField()
@@ -37,6 +44,10 @@ class ThingSerializer(serializers.ModelSerializer):
         model = Thing
         # 序列化所有的字段
         fields = '__all__'
+        extra_kwargs = {
+            'classification': {'required': False, 'allow_null': True},
+            'price': {'required': False, 'allow_blank': True, 'allow_null': True},
+        }
 
     def get_enrolled_count(self, obj):
         return self._room_time_enrolled_count(obj)
@@ -97,6 +108,10 @@ class DetailThingSerializer(serializers.ModelSerializer):
         model = Thing
         # 排除多对多字段
         exclude = ('wish', 'collect',)
+        extra_kwargs = {
+            'classification': {'required': False, 'allow_null': True},
+            'price': {'required': False, 'allow_blank': True, 'allow_null': True},
+        }
 
 
 # 修改课程信息序列化
@@ -114,7 +129,7 @@ class UpdateThingSerializer(serializers.ModelSerializer):
 class ListThingSerializer(serializers.ModelSerializer):
     # 只读字段
     classification_title = serializers.ReadOnlyField(source='classification.title')
-    time_title = serializers.ReadOnlyField(source='time.time')
+    time_title = NormalizedTimeReadOnlyField(source='time.time')
     room_name = serializers.ReadOnlyField(source='tag.title')
     room_capacity = serializers.ReadOnlyField(source='tag.seat')
     enrolled_count = serializers.SerializerMethodField()
@@ -192,6 +207,11 @@ class TagSerializer(serializers.ModelSerializer):
 
 # 上课时间序列化
 class TimeSerializer(serializers.ModelSerializer):
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        data['time'] = normalized_time_range(data.get('time')) or data.get('time')
+        return data
+
     def validate_time(self, value):
         normalized = normalized_time_range(value)
         if not normalized:
@@ -280,7 +300,7 @@ class OrderSerializer(serializers.ModelSerializer):
     trial_slots = serializers.SerializerMethodField()
     price = serializers.ReadOnlyField(source='thing.price')
     day = serializers.ReadOnlyField(source='thing.day')
-    time_title = serializers.ReadOnlyField(source='thing.time.time')
+    time_title = NormalizedTimeReadOnlyField(source='thing.time.time')
     room_title = serializers.ReadOnlyField(source='thing.tag.title')
     # 文件类型序列化
     cover = serializers.FileField(source='thing.cover', required=False)
@@ -396,7 +416,7 @@ class ClassPassBookingSerializer(serializers.ModelSerializer):
     child_name = serializers.ReadOnlyField(source='child.name')
     requested_class_name = serializers.ReadOnlyField(source='requested_class.title')
     requested_day = serializers.ReadOnlyField(source='requested_class.day')
-    requested_time = serializers.ReadOnlyField(source='requested_class.time.time')
+    requested_time = NormalizedTimeReadOnlyField(source='requested_class.time.time')
     requested_room = serializers.ReadOnlyField(source='requested_class.tag.title')
     target_lesson_id = serializers.ReadOnlyField(source='target_lesson.id')
     remaining_sessions = serializers.SerializerMethodField()
@@ -499,7 +519,7 @@ class LessonSerializer(serializers.ModelSerializer):
     thing_id = serializers.ReadOnlyField(source='thing.id')
     class_name = serializers.ReadOnlyField(source='thing.title')
     day = serializers.ReadOnlyField(source='thing.day')
-    time = serializers.ReadOnlyField(source='thing.time.time')
+    time = NormalizedTimeReadOnlyField(source='thing.time.time')
     room_id = serializers.ReadOnlyField(source='thing.tag.id')
     room_name = serializers.ReadOnlyField(source='thing.tag.title')
     room_capacity = serializers.ReadOnlyField(source='thing.tag.seat')
@@ -568,6 +588,10 @@ class LessonSerializer(serializers.ModelSerializer):
             orders = orders.filter(
                 expect_time__date__lte=class_date,
                 return_time__date__gte=class_date,
+            ).exclude(
+                course_freezes__status='active',
+                course_freezes__start_date__lte=class_date,
+                course_freezes__resume_date__gt=class_date,
             )
 
         return [
@@ -664,10 +688,12 @@ class DailyLessonSerializer(serializers.ModelSerializer):
     thing_id = serializers.ReadOnlyField(source='thing.id')
     class_name = serializers.ReadOnlyField(source='thing.title')
     day = serializers.ReadOnlyField(source='thing.day')
-    time = serializers.ReadOnlyField(source='thing.time.time')
-    room_id = serializers.ReadOnlyField(source='thing.tag.id')
-    room_name = serializers.ReadOnlyField(source='thing.tag.title')
-    room_capacity = serializers.ReadOnlyField(source='thing.tag.seat')
+    time = NormalizedTimeReadOnlyField(source='thing.time.time')
+    time_id = serializers.ReadOnlyField(source='thing.time_id')
+    room_id = serializers.SerializerMethodField()
+    room_name = serializers.SerializerMethodField()
+    room_capacity = serializers.SerializerMethodField()
+    class_teacher = serializers.ReadOnlyField(source='thing.teacher_name')
     scheduled_students = serializers.SerializerMethodField()
     canceled_students = serializers.SerializerMethodField()
     scheduled_reschedule_students = serializers.SerializerMethodField()
@@ -687,9 +713,11 @@ class DailyLessonSerializer(serializers.ModelSerializer):
             'class_name',
             'day',
             'time',
+            'time_id',
             'room_id',
             'room_name',
             'room_capacity',
+            'class_teacher',
             'scheduled_students',
             'canceled_students',
             'scheduled_reschedule_students',
@@ -700,11 +728,31 @@ class DailyLessonSerializer(serializers.ModelSerializer):
             'sick_leave_students',
         ]
 
+    def _resolved_room(self, obj):
+        return room_for_thing_on_date(obj.thing, self.context.get('class_date'))
+
+    def get_room_id(self, obj):
+        room = self._resolved_room(obj)
+        return room.id if room else None
+
+    def get_room_name(self, obj):
+        room = self._resolved_room(obj)
+        return room.title if room else None
+
+    def get_room_capacity(self, obj):
+        room = self._resolved_room(obj)
+        return room.seat if room else None
+
     def get_scheduled_students(self, obj):
         orders = self.context['orders_by_thing'].get(obj.thing_id, [])
         adjusted_student_ids = self.context['adjusted_out_by_lesson'].get(obj.id, set())
-        return [
-            {
+        class_date = self.context.get('class_date')
+        students = []
+        for order in orders:
+            if order.child_id in adjusted_student_ids or is_dashboard_test_student(order.child.name):
+                continue
+            assignment = assignment_for_order(order, class_date)
+            students.append({
                 'order_id': order.id,
                 'student_id': order.child.id,
                 'name': order.child.name,
@@ -715,11 +763,10 @@ class DailyLessonSerializer(serializers.ModelSerializer):
                 'status': order.status,
                 'comment_done': self._has_lesson_comment(obj, order.child_id),
                 'absent_marked': self._is_absent(obj, order.child_id),
-            }
-            for order in orders
-            if order.child_id not in adjusted_student_ids
-            and not is_dashboard_test_student(order.child.name)
-        ]
+                'assigned_teacher': assignment.teacher_name if assignment else None,
+                'section_label': assignment.section_label if assignment else None,
+            })
+        return students
 
     def get_canceled_students(self, obj):
         adjustments = self.context['cancels_by_thing'].get(obj.thing_id, [])
@@ -974,7 +1021,15 @@ class AdminStudentSerializer(serializers.ModelSerializer):
         if self.context.get('summary_only'):
             return []
         courses = []
-        today = datetime.date.today()
+        today = self.context.get('as_of_date') or datetime.datetime.now(
+            ZoneInfo('America/Toronto')
+        ).date()
+        freezes_by_order = {}
+        freezes = CourseFreeze.objects.filter(student=obj).select_related(
+            'created_by', 'reverted_by',
+        ).order_by('-start_date', '-created_time')
+        for freeze in freezes:
+            freezes_by_order.setdefault(freeze.order_id, []).append(freeze)
 
         for order in self._course_orders(obj):
             thing = order.thing
@@ -982,6 +1037,22 @@ class AdminStudentSerializer(serializers.ModelSerializer):
             end_date = order.return_time.date() if order.return_time else None
             start_date = order.expect_time.date() if order.expect_time else None
             is_finished = order.status == 8 or (end_date is not None and end_date < today)
+            order_freezes = freezes_by_order.get(order.id, [])
+            active_freezes = [freeze for freeze in order_freezes if freeze.status == 'active']
+            current_freeze = next((
+                freeze for freeze in active_freezes
+                if freeze.start_date <= today < freeze.resume_date
+            ), None)
+            upcoming_freeze = next((
+                freeze for freeze in sorted(active_freezes, key=lambda item: item.start_date)
+                if freeze.start_date > today
+            ), None)
+            course_status = (
+                'Finished' if is_finished else
+                'Frozen' if current_freeze else
+                'Ends today' if end_date == today else
+                'Active'
+            )
 
             courses.append({
                 'order_id': order.id,
@@ -993,10 +1064,49 @@ class AdminStudentSerializer(serializers.ModelSerializer):
                 'start_date': start_date.strftime('%Y-%m-%d') if start_date else None,
                 'end_date': end_date.strftime('%Y-%m-%d') if end_date else None,
                 'order_status': order.status,
-                'course_status': 'Finished' if is_finished else 'Active',
+                'course_status': course_status,
+                'current_freeze': self._course_freeze_payload(current_freeze, today),
+                'upcoming_freeze': self._course_freeze_payload(upcoming_freeze, today),
+                'freeze_history': [
+                    self._course_freeze_payload(freeze, today)
+                    for freeze in order_freezes
+                ],
             })
 
         return courses
+
+    def _course_freeze_payload(self, freeze, today):
+        if not freeze:
+            return None
+        if freeze.status == 'reverted':
+            display_status = 'Reverted'
+        elif today < freeze.start_date:
+            display_status = 'Scheduled'
+        elif today < freeze.resume_date:
+            display_status = 'Frozen'
+        else:
+            display_status = 'Completed'
+        created_by = freeze.created_by
+        reverted_by = freeze.reverted_by
+        return {
+            'id': freeze.id,
+            'start_date': freeze.start_date.strftime('%Y-%m-%d'),
+            'resume_date': freeze.resume_date.strftime('%Y-%m-%d'),
+            'reason': freeze.reason,
+            'status': freeze.status,
+            'display_status': display_status,
+            'created_by': (
+                created_by.nickname or created_by.username if created_by else None
+            ),
+            'created_time': freeze.created_time.strftime('%Y-%m-%d %H:%M:%S'),
+            'reverted_by': (
+                reverted_by.nickname or reverted_by.username if reverted_by else None
+            ),
+            'reverted_time': (
+                freeze.reverted_time.strftime('%Y-%m-%d %H:%M:%S')
+                if freeze.reverted_time else None
+            ),
+        }
 
     def get_trial_packages(self, obj):
         if self.context.get('summary_only'):
@@ -1062,8 +1172,9 @@ class AdminStudentSerializer(serializers.ModelSerializer):
             for request in requests
         ]
         admin_packages = {}
+        current = datetime.datetime.now(ZoneInfo('America/Toronto')).replace(tzinfo=None)
         sessions = AdminTrialSession.objects.filter(student=obj).select_related(
-            'lesson__thing__time', 'lesson__thing__tag', 'room'
+            'lesson__thing__time', 'lesson__thing__tag', 'room', 'converted_order'
         ).order_by('-created_time', 'session_index')
         for session in sessions:
             key = str(session.package_key)
@@ -1072,8 +1183,23 @@ class AdminStudentSerializer(serializers.ModelSerializer):
                 'source': 'admin',
                 'status': session.status,
                 'order_id': None,
+                'converted': bool(session.converted_time),
+                'converted_order_id': session.converted_order_id,
+                'converted_time': (
+                    session.converted_time.strftime('%Y-%m-%d %H:%M:%S')
+                    if session.converted_time else None
+                ),
+                'outcome_status': (
+                    'converted' if session.converted_time else session.outcome_status
+                ),
+                'outcome_note': session.outcome_note,
+                'outcome_time': (
+                    session.outcome_time.strftime('%Y-%m-%d %H:%M:%S')
+                    if session.outcome_time else None
+                ),
                 'created_time': session.created_time.strftime('%Y-%m-%d %H:%M:%S'),
                 'courses': [],
+                '_session_ends': [],
             })
             thing = session.lesson.thing if session.lesson_id else None
             room = session.room or (thing.tag if thing else None)
@@ -1085,11 +1211,33 @@ class AdminStudentSerializer(serializers.ModelSerializer):
                 'class_name': course_name,
                 'day': thing.day if thing else ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'][session.session_date.weekday()],
                 'time': f'{session.starts_at.strftime("%H:%M")}-{session.ends_at.strftime("%H:%M")}',
+                'duration': int((
+                    datetime.datetime.combine(session.session_date, session.ends_at)
+                    - datetime.datetime.combine(session.session_date, session.starts_at)
+                ).total_seconds() // 60),
                 'room': room.title if room else None,
                 'scheduled_date': session.session_date.strftime('%Y-%m-%d'),
                 'booking_mode': session.booking_mode,
                 'teacher_confirmation_required': session.teacher_confirmation_required,
+                'session_id': session.id,
+                'teacher_name': session.teacher_name,
+                'can_reschedule': (
+                    session.status == 'active'
+                    and not session.converted_time
+                    and session.outcome_status in ('pending', 'follow_up')
+                    and datetime.datetime.combine(
+                        session.session_date, session.starts_at,
+                    ) > current
+                ),
+                'bonus_status': (
+                    'eligible' if session.converted_time and session.teacher_name
+                    else 'teacher_required' if session.converted_time
+                    else 'not_eligible'
+                ),
             })
+            package['_session_ends'].append(datetime.datetime.combine(
+                session.session_date, session.ends_at,
+            ))
         for package in admin_packages.values():
             package['courses'].sort(key=lambda course: course['session_index'])
             signatures = []
@@ -1102,14 +1250,26 @@ class AdminStudentSerializer(serializers.ModelSerializer):
             package_type = infer_trial_package_type(signatures)
             package['package_type'] = package_type
             package['package_label'] = trial_package_label(package_type)
+            package['trial_ended'] = bool(package['_session_ends']) and all(
+                session_end <= current for session_end in package.pop('_session_ends')
+            )
         return list(admin_packages.values()) + legacy_packages
 
     def get_absence_records(self, obj):
         if self.context.get('summary_only') and hasattr(obj, 'prefetched_absences'):
-            return [
-                {'adjustment_id': adjustment.id}
+            leave_records = [
+                {'record_key': f'leave-{adjustment.id}', 'adjustment_id': adjustment.id}
                 for adjustment in obj.prefetched_absences
             ]
+            attendance_records = [
+                {'record_key': f'attendance-{attendance.id}', 'attendance_id': attendance.id}
+                for attendance in getattr(obj, 'prefetched_attendance_absences', [])
+            ]
+            sick_leave_records = [
+                {'record_key': f'sick-{adjustment.id}', 'daily_adjustment_id': adjustment.id}
+                for adjustment in getattr(obj, 'prefetched_sick_leaves', [])
+            ]
+            return leave_records + attendance_records + sick_leave_records
         adjustments = CourseAdjustment.objects.filter(
             student=obj,
             request_type='cancel_class',
@@ -1121,8 +1281,10 @@ class AdminStudentSerializer(serializers.ModelSerializer):
             'original_term',
         ).order_by('-original_lesson_date', '-created_time')
 
-        return [
+        records = [
             {
+                'record_key': f'leave-{adjustment.id}',
+                'record_type': 'leave',
                 'adjustment_id': adjustment.id,
                 'order_id': adjustment.original_order_id,
                 'class_name': adjustment.original_class.title if adjustment.original_class else None,
@@ -1155,6 +1317,80 @@ class AdminStudentSerializer(serializers.ModelSerializer):
             }
             for adjustment in adjustments
         ]
+
+        attendance_rows = StudentAttendance.objects.filter(
+            student=obj,
+            is_absent=True,
+        ).select_related(
+            'lesson__thing__time',
+            'lesson__thing__tag',
+            'marked_by',
+        ).order_by('-lesson_date', '-marked_time')
+        for attendance in attendance_rows:
+            thing = attendance.lesson.thing if attendance.lesson else None
+            order = Order.objects.filter(
+                child=obj,
+                thing=thing,
+                status__in=[2, 6],
+                expect_time__date__lte=attendance.lesson_date,
+                return_time__date__gte=attendance.lesson_date,
+            ).select_related('term').order_by('-id').first() if thing else None
+            marked_by = attendance.marked_by.nickname or attendance.marked_by.username \
+                if attendance.marked_by else None
+            records.append({
+                'record_key': f'attendance-{attendance.id}',
+                'record_type': 'attendance',
+                'attendance_id': attendance.id,
+                'class_name': thing.title if thing else None,
+                'lesson_date': attendance.lesson_date.strftime('%Y-%m-%d'),
+                'day': thing.day if thing else None,
+                'time': thing.time.time if thing and thing.time else None,
+                'room': thing.tag.title if thing and thing.tag else None,
+                'term': order.term.title if order and order.term else None,
+                'status': 'marked_absent',
+                'reason': f'Marked absent by {marked_by}' if marked_by else 'Marked absent by staff',
+                'created_time': attendance.marked_time.strftime('%Y-%m-%d %H:%M:%S')
+                if attendance.marked_time else None,
+            })
+
+        sick_leave_rows = DailyStudentAdjustment.objects.filter(
+            student=obj,
+            adjustment_type='sick_leave',
+        ).select_related(
+            'source_lesson__thing__time',
+            'source_lesson__thing__tag',
+            'source_order__term',
+            'created_by',
+        ).order_by('-lesson_date', '-created_time')
+        for adjustment in sick_leave_rows:
+            thing = adjustment.source_lesson.thing if adjustment.source_lesson else None
+            created_by = adjustment.created_by.nickname or adjustment.created_by.username \
+                if adjustment.created_by else None
+            status = 'sick_leave' if adjustment.status == 'active' else 'sick_leave_reverted'
+            records.append({
+                'record_key': f'sick-{adjustment.id}',
+                'record_type': 'sick_leave',
+                'daily_adjustment_id': adjustment.id,
+                'class_name': thing.title if thing else None,
+                'lesson_date': adjustment.lesson_date.strftime('%Y-%m-%d'),
+                'day': thing.day if thing else None,
+                'time': thing.time.time if thing and thing.time else None,
+                'room': thing.tag.title if thing and thing.tag else None,
+                'term': adjustment.source_order.term.title
+                if adjustment.source_order and adjustment.source_order.term else None,
+                'status': status,
+                'reason': adjustment.reason or (
+                    f'Sick leave marked by {created_by}' if created_by else 'Sick leave'
+                ),
+                'created_time': adjustment.created_time.strftime('%Y-%m-%d %H:%M:%S')
+                if adjustment.created_time else None,
+            })
+
+        return sorted(
+            records,
+            key=lambda item: (item.get('lesson_date') or '', item.get('created_time') or ''),
+            reverse=True,
+        )
 
     def get_schedule_changes(self, obj):
         if self.context.get('summary_only'):
@@ -1294,6 +1530,10 @@ class LessonDetailSerializer(serializers.ModelSerializer):
             orders = orders.filter(
                 expect_time__date__lte=class_date,
                 return_time__date__gte=class_date,
+            ).exclude(
+                course_freezes__status='active',
+                course_freezes__start_date__lte=class_date,
+                course_freezes__resume_date__gt=class_date,
             )
             canceled = CourseAdjustment.objects.filter(
                 original_class=obj.thing,

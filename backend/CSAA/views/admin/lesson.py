@@ -8,7 +8,8 @@ from CSAA import utils
 from CSAA.auth.authentication import AdminTokenAuthtication
 from CSAA.handler import APIResponse
 from CSAA.models import AdminTrialSession, Classification, Thing, Tag, Lesson, Order, CourseAdjustment, TrialRequest, DailyStudentAdjustment, StudentComment, StudentAttendance, ClassPassBooking
-from CSAA.room_permissions import rooms_blocked_for_date
+from CSAA.room_permissions import allowed_empty_class_instances
+from CSAA.room_history import room_for_thing_on_date
 from CSAA.serializers import ThingSerializer, UpdateThingSerializer, LessonSerializer, LessonDetailSerializer, DailyLessonSerializer
 from CSAA.time_slots import time_slot_key
 
@@ -36,12 +37,12 @@ def list_api(request):
             'leave_students',
             'reschedule_students',
             'try_students',
+            'thing__room_migrations__source_room',
+            'thing__room_migrations__target_room',
         )
         if class_date:
             day_code = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'][class_date.weekday()]
-            lessons = lessons.filter(thing__day=day_code).exclude(
-                thing__tag_id__in=rooms_blocked_for_date(class_date),
-            )
+            lessons = lessons.filter(thing__day=day_code)
 
         if not class_date:
             serializer = LessonSerializer(lessons, many=True)
@@ -59,7 +60,11 @@ def list_api(request):
             expect_time__date__lte=class_date,
             return_time__date__gte=class_date,
             status=6,
-        ).select_related('child', 'term')
+        ).exclude(
+            course_freezes__status='active',
+            course_freezes__start_date__lte=class_date,
+            course_freezes__resume_date__gt=class_date,
+        ).select_related('child', 'term').prefetch_related('teacher_assignments')
         for order in orders:
             orders_by_thing[order.thing_id].append(order)
 
@@ -125,7 +130,7 @@ def list_api(request):
         ).select_related('student', 'lesson__thing__tag', 'lesson__thing__time', 'room')
         for trial in admin_trials:
             thing = trial.lesson.thing if trial.lesson_id else None
-            room = trial.room or (thing.tag if thing else None)
+            room = trial.room or (room_for_thing_on_date(thing, class_date) if thing else None)
             course_name = trial.course_name or (thing.title if thing else 'Trial')
             start_item = {
                 'trial_session_id': trial.id,
@@ -177,7 +182,8 @@ def list_api(request):
 
             continuation_slots = {}
             for lesson in lessons:
-                if lesson.id == trial.lesson_id or lesson.thing.tag_id != room.id:
+                lesson_room = room_for_thing_on_date(lesson.thing, class_date)
+                if lesson.id == trial.lesson_id or not lesson_room or lesson_room.id != room.id:
                     continue
                 if (lesson.thing.title or '').strip().casefold() != course_name.strip().casefold():
                     continue
@@ -220,6 +226,8 @@ def list_api(request):
                 'term_title': term.title if term else None,
                 'reason': adjustment.reason,
                 'lesson_count_delta': adjustment.lesson_count_delta,
+                'assigned_teacher': adjustment.room_section_teacher or None,
+                'section_label': adjustment.room_section_label or None,
             }
             target_date = adjustment.target_lesson_date or adjustment.lesson_date
             if adjustment.adjustment_type in ('move', 'sick_leave') and adjustment.lesson_date == class_date:
@@ -245,6 +253,34 @@ def list_api(request):
                 'status': 'class_pass',
                 'pass_title': booking.class_pass.title if booking.class_pass else 'Class Pass',
             })
+
+        allowed_empty_thing_ids = {
+            thing.id
+            for thing in allowed_empty_class_instances(
+                (lesson.thing for lesson in lessons),
+                class_date,
+            )
+        }
+
+        def has_daily_activity(lesson):
+            return any((
+                orders_by_thing[lesson.thing_id],
+                cancels_by_thing[lesson.thing_id],
+                makeups_by_thing[lesson.thing_id],
+                trials_by_thing[lesson.thing_id],
+                continuing_trials_by_lesson[lesson.id],
+                moved_in_by_lesson[lesson.id],
+                sick_leave_by_lesson[lesson.id],
+                class_pass_bookings_by_lesson[lesson.id],
+            ))
+
+        # Keep real student activity visible even when a room rule changed, but
+        # do not expose stale empty classes on operational screens such as iPad.
+        lessons = [
+            lesson for lesson in lessons
+            if lesson.thing_id in allowed_empty_thing_ids or has_daily_activity(lesson)
+        ]
+        lesson_ids = [lesson.id for lesson in lessons]
 
         lesson_comment_keys = set(
             StudentComment.objects.filter(
@@ -276,6 +312,7 @@ def list_api(request):
                 'class_pass_bookings_by_lesson': class_pass_bookings_by_lesson,
                 'lesson_comment_keys': lesson_comment_keys,
                 'absent_keys': absent_keys,
+                'class_date': class_date,
             },
         )
         return APIResponse(code=0, msg='查询成功', data=list(serializer.data) + list(flexible_trial_cards.values()))

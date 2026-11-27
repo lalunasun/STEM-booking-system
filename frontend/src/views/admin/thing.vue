@@ -89,6 +89,16 @@
                   </a-select>
                 </a-form-item>
               </a-col>
+              <a-col span="12">
+                <a-form-item label="Teacher" name="teacher_name">
+                  <a-input
+                    v-model:value="modal.form.teacher_name"
+                    allow-clear
+                    placeholder="Optional class teacher"
+                    :maxlength="80"
+                  />
+                </a-form-item>
+              </a-col>
               <a-col span="24">
                 <a-form-item label="Cover Img">
                   <a-upload-dragger
@@ -178,6 +188,7 @@ const savedFormData = reactive({
   title: undefined,
   classification: undefined,
   tag: undefined,
+  teacher_name: undefined,
   price: undefined,
   day: undefined,
   status: undefined,
@@ -219,6 +230,12 @@ const columns = reactive([
     dataIndex: 'room_name',
     key: 'tag',
 
+  },
+  {
+    title: 'Teacher',
+    dataIndex: 'teacher_name',
+    key: 'teacher_name',
+    customRender: ({ text }) => text || '-',
   },
   {
     title: 'Status',
@@ -272,6 +289,7 @@ const modal = reactive({
     title: undefined,
     classification: undefined,
     tag: undefined,
+    teacher_name: undefined,
 
     price: undefined,
     day: undefined,
@@ -283,9 +301,7 @@ const modal = reactive({
   },
   rules: {
     title: [{ required: true, message: 'Please select a course', trigger: 'change' }],
-    classification: [{ required: true, message: 'Please select the Classification', trigger: 'change' }],
     tag: [{ required: true, message: 'Please select a Room to teach', trigger: 'change'}],
-    price: [{ required: true, message: 'Please enter the Price', trigger: 'change' }],
     status: [{ required: true, message: 'Please choose the status', trigger: 'change' }],
     day: [{ required: true, message: 'Please select', trigger: 'change' }],
 
@@ -442,6 +458,7 @@ const handleOk = () => {
             
           
         }
+        formData.append('teacher_name', modal.form.teacher_name || '')
         if (modal.form.imageFile) {
           formData.append('cover', modal.form.imageFile)
         }

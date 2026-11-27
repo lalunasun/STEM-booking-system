@@ -1,10 +1,14 @@
 import datetime
+import io
 import json
+from urllib.parse import parse_qs, urlparse
 
+from django.core import mail
 from django.core.files.uploadedfile import SimpleUploadedFile
-from django.test import TestCase
+from django.test import TestCase, override_settings
+from openpyxl import Workbook
 
-from CSAA.models import AdminTrialSession, Child, Classification, Course, CourseAdjustment, DailyStudentAdjustment, Lesson, OpLog, Order, PermanentCourseChange, RoomCoursePermission, StudentAttendance, StudentComment, StudentLessonNote, Tag, Term, Thing, Time, TrialRequest, User
+from CSAA.models import AdminTrialSession, Child, Classification, Course, CourseAdjustment, DailyStudentAdjustment, Lesson, OpLog, Order, PasswordResetToken, PermanentCourseChange, RoomCoursePermission, StudentAttendance, StudentComment, StudentLessonNote, Tag, Term, Thing, Time, TrialRequest, User
 from CSAA.serializers import AdminStudentSerializer, LessonDetailSerializer, LessonSerializer
 from CSAA.course_conflicts import selected_slot_conflict, student_slot_conflict_on_date
 from CSAA.student_creation_audit import STUDENT_CREATED_EVENT
@@ -234,7 +238,7 @@ class LessonDetailDateFilterTests(TestCase):
         self.assertEqual(list_response.json()['data'][0]['student'], self.current_child.id)
         self.assertEqual(list_response.json()['data'][0]['lesson'], self.lesson.id)
 
-    def test_teacher_can_login_and_write_student_lesson_note(self):
+    def test_teacher_can_use_attendance_comments_and_read_student_history(self):
         teacher = User.objects.create(
             username='teacher_login',
             password=md5value('teacherpass'),
@@ -260,8 +264,8 @@ class LessonDetailDateFilterTests(TestCase):
             },
             HTTP_ADMINTOKEN=token,
         )
-        self.assertEqual(note_response.json()['code'], 0)
-        self.assertEqual(StudentLessonNote.objects.get().created_by, teacher)
+        self.assertEqual(note_response.status_code, 403)
+        self.assertFalse(StudentLessonNote.objects.exists())
 
         comment_response = self.client.post(
             '/CSAA/admin/student/comment/create',
@@ -358,6 +362,18 @@ class LessonDetailDateFilterTests(TestCase):
         )
         self.assertEqual(detail_response.json()['code'], 0)
         self.assertEqual(detail_response.json()['data']['name'], 'Current Student')
+        self.assertEqual(
+            detail_response.json()['data']['comments'][0]['content'],
+            'Teacher comment from lesson page.',
+        )
+
+        comment_list_response = self.client.get(
+            '/CSAA/admin/student/comment/list',
+            {'student_id': self.current_child.id},
+            HTTP_ADMINTOKEN=token,
+        )
+        self.assertEqual(comment_list_response.json()['code'], 0)
+        self.assertEqual(comment_list_response.json()['data']['rows'][0]['content'], 'Teacher comment from lesson page.')
 
     def test_teacher_token_cannot_call_admin_only_daily_adjustment(self):
         teacher = User.objects.create(
@@ -381,6 +397,13 @@ class LessonDetailDateFilterTests(TestCase):
             HTTP_ADMINTOKEN=teacher.admin_token,
         )
         self.assertEqual(create_response.status_code, 403)
+
+        course_adjustment_response = self.client.post(
+            '/CSAA/admin/courseAdjustment/review',
+            {'id': 1, 'action': 'approve'},
+            HTTP_ADMINTOKEN=teacher.admin_token,
+        )
+        self.assertEqual(course_adjustment_response.status_code, 403)
 
     def test_student_comment_is_saved_and_returned_in_student_detail(self):
         admin = User.objects.create(
@@ -481,6 +504,123 @@ class LessonDetailDateFilterTests(TestCase):
         self.assertEqual(comment.student, self.current_child)
         self.assertEqual(comment.content, 'Uploaded CSV comment')
 
+    def test_student_comments_can_be_imported_from_excel_with_class_metadata(self):
+        User.objects.create(
+            username='excel_comment_admin',
+            nickname='Excel Comment Admin',
+            password='unused',
+            role='0',
+            admin_token='excel-comment-admin-token',
+        )
+        workbook = Workbook()
+        sheet = workbook.active
+        sheet.append(['Student name', 'Class date', 'Course', 'Lesson progress', 'Comment'])
+        sheet.append([
+            'Current Student',
+            datetime.date(2026, 6, 28),
+            'Date Filter Class',
+            'L2M1 Relay Race, Completed',
+            'Worked carefully and explained the solution.',
+        ])
+        stream = io.BytesIO()
+        workbook.save(stream)
+        workbook.close()
+        excel_file = SimpleUploadedFile(
+            'comments.xlsx',
+            stream.getvalue(),
+            content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        )
+
+        response = self.client.post(
+            '/CSAA/admin/student/comment/import',
+            {'file': excel_file},
+            HTTP_ADMINTOKEN='excel-comment-admin-token',
+        )
+
+        payload = response.json()
+        self.assertEqual(payload['code'], 0)
+        self.assertEqual(payload['data']['created_count'], 1)
+        comment = StudentComment.objects.get()
+        self.assertEqual(comment.lesson, self.lesson)
+        self.assertEqual(comment.lesson_date, datetime.date(2026, 6, 28))
+        self.assertIn('L2M1 Relay Race, Completed', comment.content)
+        self.assertIn('Worked carefully', comment.content)
+
+    def test_wide_excel_comment_cells_are_imported_as_separate_records(self):
+        User.objects.create(
+            username='wide_excel_comment_admin',
+            password='unused',
+            role='0',
+            admin_token='wide-excel-comment-token',
+        )
+        workbook = Workbook()
+        sheet = workbook.active
+        sheet.append(['Student name', 'Week 1', 'Week 2'])
+        sheet.append([
+            'Current Student',
+            'Jun 21, Date Filter Class, L2M1a Relay Race, Completed\nGreat focus in class.',
+            'Jun 28, Date Filter Class, L2M1b Relay Race, Completed\nExplained the project clearly.',
+        ])
+        stream = io.BytesIO()
+        workbook.save(stream)
+        workbook.close()
+        excel_file = SimpleUploadedFile(
+            'wide-comments.xlsx',
+            stream.getvalue(),
+            content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        )
+
+        response = self.client.post(
+            '/CSAA/admin/student/comment/import',
+            {'file': excel_file},
+            HTTP_ADMINTOKEN='wide-excel-comment-token',
+        )
+
+        payload = response.json()
+        self.assertEqual(payload['code'], 0)
+        self.assertEqual(payload['data']['created_count'], 2)
+        self.assertEqual(
+            list(StudentComment.objects.order_by('lesson_date').values_list('lesson_date', flat=True)),
+            [datetime.date(2026, 6, 21), datetime.date(2026, 6, 28)],
+        )
+        self.assertTrue(
+            all(comment.lesson == self.lesson for comment in StudentComment.objects.all())
+        )
+
+    def test_comment_list_can_filter_by_student_and_returns_course_metadata(self):
+        User.objects.create(
+            username='comment_list_admin',
+            nickname='Comment List Admin',
+            password='unused',
+            role='0',
+            admin_token='comment-list-admin-token',
+        )
+        StudentComment.objects.create(
+            student=self.current_child,
+            lesson=self.lesson,
+            lesson_date=datetime.date(2026, 6, 28),
+            content='Visible comment for the list.',
+        )
+        StudentComment.objects.create(
+            student=self.future_child,
+            lesson=self.lesson,
+            lesson_date=datetime.date(2026, 6, 28),
+            content='Different student comment.',
+        )
+
+        response = self.client.get(
+            '/CSAA/admin/student/comment/list',
+            {'keyword': 'Current Student', 'date_from': '2026-06-01', 'date_to': '2026-06-30'},
+            HTTP_ADMINTOKEN='comment-list-admin-token',
+        )
+
+        payload = response.json()
+        self.assertEqual(payload['code'], 0)
+        self.assertEqual(payload['data']['total'], 1)
+        self.assertEqual(payload['data']['rows'][0]['student_name'], 'Current Student')
+        self.assertEqual(payload['data']['rows'][0]['course'], 'Date Filter Class')
+        self.assertEqual(payload['data']['rows'][0]['room'], 'Date Filter Room')
+
     def test_daily_move_does_not_change_order_class(self):
         admin = User.objects.create(
             username='move_admin',
@@ -521,6 +661,152 @@ class LessonDetailDateFilterTests(TestCase):
             target_lesson=target_lesson,
             status='active',
         ).exists())
+
+    def test_daily_move_allows_two_courses_for_same_student_and_source_date(self):
+        admin = User.objects.create(
+            username='two_course_move_admin',
+            role='0',
+            admin_token='two-course-move-token',
+        )
+        term = Order.objects.get(order_number='DATEFILTER001').term
+        second_source_time = Time.objects.create(time='17:00-18:00')
+        second_source_thing = Thing.objects.create(
+            title='Second Source Class',
+            tag=self.thing.tag,
+            time=second_source_time,
+            day='Sun',
+            status='0',
+        )
+        second_source_lesson = Lesson.objects.create(thing=second_source_thing)
+        Order.objects.create(
+            order_number='TWOSOURCE001',
+            user=self.parent,
+            child=self.current_child,
+            thing=second_source_thing,
+            term=term,
+            expect_time=datetime.datetime(2026, 6, 1),
+            return_time=datetime.datetime(2026, 8, 31),
+            status=6,
+        )
+        target_room = Tag.objects.create(title='Two Course Target Room', seat=4)
+        first_target_thing = Thing.objects.create(
+            title='First Target Class',
+            tag=target_room,
+            time=Time.objects.create(time='09:00-10:00'),
+            day='Sun',
+            status='0',
+        )
+        second_target_thing = Thing.objects.create(
+            title='Second Target Class',
+            tag=target_room,
+            time=Time.objects.create(time='10:00-11:00'),
+            day='Sun',
+            status='0',
+        )
+        first_target_lesson = Lesson.objects.create(thing=first_target_thing)
+        second_target_lesson = Lesson.objects.create(thing=second_target_thing)
+
+        response = self.client.post(
+            '/CSAA/admin/dailyAdjustment/saveBatch',
+            {
+                'lesson_date': '2026-06-28',
+                'actions': json.dumps([
+                    {
+                        'type': 'move',
+                        'student_id': self.current_child.id,
+                        'source_lesson_id': self.lesson.id,
+                        'source_lesson_date': '2026-06-28',
+                        'target_lesson_id': first_target_lesson.id,
+                        'target_lesson_date': '2026-07-05',
+                    },
+                    {
+                        'type': 'move',
+                        'student_id': self.current_child.id,
+                        'source_lesson_id': second_source_lesson.id,
+                        'source_lesson_date': '2026-06-28',
+                        'target_lesson_id': second_target_lesson.id,
+                        'target_lesson_date': '2026-07-05',
+                    },
+                ]),
+            },
+            HTTP_ADMINTOKEN=admin.admin_token,
+        ).json()
+
+        self.assertEqual(response['code'], 0, response)
+        adjustments = DailyStudentAdjustment.objects.filter(
+            student=self.current_child,
+            lesson_date=datetime.date(2026, 6, 28),
+            status='active',
+        )
+        self.assertEqual(adjustments.count(), 2)
+        self.assertEqual(
+            set(adjustments.values_list('source_lesson_id', flat=True)),
+            {self.lesson.id, second_source_lesson.id},
+        )
+
+    def test_daily_move_still_rejects_duplicate_adjustment_for_same_source_class(self):
+        admin = User.objects.create(
+            username='duplicate_source_move_admin',
+            role='0',
+            admin_token='duplicate-source-move-token',
+        )
+        target_room = Tag.objects.create(title='Duplicate Source Target Room', seat=4)
+        first_target_thing = Thing.objects.create(
+            title='Duplicate Source First Target',
+            tag=target_room,
+            time=Time.objects.create(time='09:00-10:00'),
+            day='Sun',
+            status='0',
+        )
+        second_target_thing = Thing.objects.create(
+            title='Duplicate Source Second Target',
+            tag=target_room,
+            time=Time.objects.create(time='10:00-11:00'),
+            day='Sun',
+            status='0',
+        )
+        first_target_lesson = Lesson.objects.create(thing=first_target_thing)
+        second_target_lesson = Lesson.objects.create(thing=second_target_thing)
+
+        first_response = self.client.post(
+            '/CSAA/admin/dailyAdjustment/saveBatch',
+            {
+                'lesson_date': '2026-06-28',
+                'actions': json.dumps([{
+                    'type': 'move',
+                    'student_id': self.current_child.id,
+                    'source_lesson_id': self.lesson.id,
+                    'source_lesson_date': '2026-06-28',
+                    'target_lesson_id': first_target_lesson.id,
+                    'target_lesson_date': '2026-07-05',
+                }]),
+            },
+            HTTP_ADMINTOKEN=admin.admin_token,
+        ).json()
+        second_response = self.client.post(
+            '/CSAA/admin/dailyAdjustment/saveBatch',
+            {
+                'lesson_date': '2026-06-28',
+                'actions': json.dumps([{
+                    'type': 'move',
+                    'student_id': self.current_child.id,
+                    'source_lesson_id': self.lesson.id,
+                    'source_lesson_date': '2026-06-28',
+                    'target_lesson_id': second_target_lesson.id,
+                    'target_lesson_date': '2026-07-05',
+                }]),
+            },
+            HTTP_ADMINTOKEN=admin.admin_token,
+        ).json()
+
+        self.assertEqual(first_response['code'], 0, first_response)
+        self.assertNotEqual(second_response['code'], 0, second_response)
+        self.assertIn('this class', second_response['msg'])
+        self.assertEqual(DailyStudentAdjustment.objects.filter(
+            student=self.current_child,
+            source_lesson=self.lesson,
+            status='active',
+        ).count(), 1)
 
     def test_daily_move_can_use_a_different_lesson_date(self):
         admin = User.objects.create(
@@ -1120,6 +1406,50 @@ class LessonDetailDateFilterTests(TestCase):
             ['approved', 'pending'],
         )
 
+    def test_student_detail_includes_teacher_marked_absence(self):
+        marker = User.objects.create(username='attendance_teacher', role='2', status='0')
+        StudentAttendance.objects.create(
+            student=self.current_child,
+            lesson=self.lesson,
+            lesson_date=datetime.date(2026, 7, 5),
+            is_absent=True,
+            marked_by=marker,
+        )
+
+        data = AdminStudentSerializer(self.current_child).data
+
+        self.assertEqual(len(data['absence_records']), 1)
+        record = data['absence_records'][0]
+        self.assertEqual(record['record_type'], 'attendance')
+        self.assertEqual(record['status'], 'marked_absent')
+        self.assertEqual(record['class_name'], self.thing.title)
+        self.assertEqual(record['term'], '2026 Summer')
+        self.assertEqual(record['reason'], 'Marked absent by attendance_teacher')
+
+    def test_student_detail_includes_daily_sick_leave(self):
+        marker = User.objects.create(username='sick_leave_admin', role='0', status='0')
+        order = Order.objects.get(order_number='DATEFILTER001')
+        DailyStudentAdjustment.objects.create(
+            student=self.current_child,
+            lesson_date=datetime.date(2026, 7, 5),
+            adjustment_type='sick_leave',
+            source_lesson=self.lesson,
+            source_order=order,
+            reason='Recovering at home',
+            status='active',
+            created_by=marker,
+        )
+
+        data = AdminStudentSerializer(self.current_child).data
+
+        self.assertEqual(len(data['absence_records']), 1)
+        record = data['absence_records'][0]
+        self.assertEqual(record['record_type'], 'sick_leave')
+        self.assertEqual(record['status'], 'sick_leave')
+        self.assertEqual(record['class_name'], self.thing.title)
+        self.assertEqual(record['term'], '2026 Summer')
+        self.assertEqual(record['reason'], 'Recovering at home')
+
     def test_student_detail_lists_trial_package_robotics_and_coding(self):
         coding_time = Time.objects.create(time='17:00-18:00')
         coding = Thing.objects.create(
@@ -1690,14 +2020,422 @@ class AdminTrialBookingTests(TestCase):
             expect_time=datetime.datetime(2026, 9, 1), return_time=datetime.datetime(2026, 10, 31),
         )
 
-    def _book(self, name):
+    def _book(self, name, teachers=None):
+        teachers = teachers or ['', '']
         return self.client.post('/CSAA/admin/trialBooking/create', json.dumps({
             'student_name': name,
             'sessions': [
-                {'lesson_id': self.robotics.id, 'date': '2026-09-22'},
-                {'lesson_id': self.coding.id, 'date': '2026-09-23'},
+                {
+                    'lesson_id': self.robotics.id,
+                    'date': '2026-09-22',
+                    'teacher_name': teachers[0],
+                },
+                {
+                    'lesson_id': self.coding.id,
+                    'date': '2026-09-23',
+                    'teacher_name': teachers[1],
+                },
             ],
         }), content_type='application/json', HTTP_ADMINTOKEN=self.admin.admin_token).json()
+
+    def _future_trial_session(self, session_date=datetime.date(2099, 9, 15)):
+        return AdminTrialSession.objects.create(
+            student=self.student,
+            session_index=1,
+            lesson=self.robotics,
+            room=self.room,
+            course_name='Creator',
+            booking_mode='existing',
+            teacher_name='Frieda',
+            session_date=session_date,
+            starts_at=datetime.time(16, 0),
+            ends_at=datetime.time(17, 30),
+            created_by=self.admin,
+        )
+
+    def test_future_trial_session_can_be_rescheduled_without_counting_itself(self):
+        session = self._future_trial_session()
+
+        options = self.client.get('/CSAA/admin/trialBooking/options', {
+            'subject': 'Robotics',
+            'date': '2099-09-15',
+            'mode': 'existing',
+            'student_id': self.student.id,
+            'session_id': session.id,
+        }, HTTP_ADMINTOKEN=self.admin.admin_token).json()
+
+        self.assertEqual(options['code'], 0, options)
+        current_option = next(item for item in options['data'] if item['start'] == '16:00')
+        self.assertEqual(current_option['remaining'], self.room.seat)
+        self.assertFalse(current_option['student_conflict'])
+
+        response = self.client.post('/CSAA/admin/trialBooking/reschedule', {
+            'session_id': session.id,
+            'date': '2099-09-22',
+            'mode': 'existing',
+            'lesson_id': self.robotics.id,
+            'start': '16:30',
+        }, HTTP_ADMINTOKEN=self.admin.admin_token).json()
+
+        self.assertEqual(response['code'], 0, response)
+        session.refresh_from_db()
+        self.assertEqual(session.session_date, datetime.date(2099, 9, 22))
+        self.assertEqual(session.starts_at, datetime.time(16, 30))
+        self.assertEqual(session.ends_at, datetime.time(18, 0))
+        self.assertEqual(session.course_name, 'Creator')
+        self.assertEqual(session.teacher_name, 'Frieda')
+
+    def test_future_trial_session_can_be_rescheduled_more_than_once(self):
+        session = self._future_trial_session()
+        first = self.client.post('/CSAA/admin/trialBooking/reschedule', {
+            'session_id': session.id,
+            'date': '2099-09-22',
+            'mode': 'existing',
+            'lesson_id': self.robotics.id,
+            'start': '16:30',
+        }, HTTP_ADMINTOKEN=self.admin.admin_token).json()
+        self.assertEqual(first['code'], 0, first)
+
+        second = self.client.post('/CSAA/admin/trialBooking/reschedule', {
+            'session_id': session.id,
+            'date': '2099-09-29',
+            'mode': 'existing',
+            'lesson_id': self.robotics.id,
+            'start': '16:00',
+        }, HTTP_ADMINTOKEN=self.admin.admin_token).json()
+
+        self.assertEqual(second['code'], 0, second)
+        session.refresh_from_db()
+        self.assertEqual(session.session_date, datetime.date(2099, 9, 29))
+        self.assertEqual(session.starts_at, datetime.time(16, 0))
+        self.assertEqual(session.ends_at, datetime.time(17, 30))
+        self.assertEqual(session.course_name, 'Creator')
+        self.assertEqual(session.teacher_name, 'Frieda')
+
+    def test_trial_reschedule_keeps_course_and_rejects_student_conflicts(self):
+        session = self._future_trial_session()
+        wrong_course = self.client.post('/CSAA/admin/trialBooking/reschedule', {
+            'session_id': session.id,
+            'date': '2099-09-22',
+            'mode': 'existing',
+            'lesson_id': self.following.id,
+            'start': '17:00',
+        }, HTTP_ADMINTOKEN=self.admin.admin_token).json()
+        self.assertEqual(wrong_course['code'], 1, wrong_course)
+
+        AdminTrialSession.objects.create(
+            student=self.student,
+            session_index=2,
+            lesson=self.robotics,
+            room=self.room,
+            course_name='Creator',
+            booking_mode='existing',
+            session_date=datetime.date(2099, 9, 22),
+            starts_at=datetime.time(16, 0),
+            ends_at=datetime.time(17, 30),
+            created_by=self.admin,
+        )
+        conflict = self.client.post('/CSAA/admin/trialBooking/reschedule', {
+            'session_id': session.id,
+            'date': '2099-09-22',
+            'mode': 'existing',
+            'lesson_id': self.robotics.id,
+            'start': '16:00',
+        }, HTTP_ADMINTOKEN=self.admin.admin_token).json()
+        self.assertEqual(conflict['code'], 1, conflict)
+        self.assertIn('already has another class', conflict['msg'])
+        session.refresh_from_db()
+        self.assertEqual(session.session_date, datetime.date(2099, 9, 15))
+
+    def test_completed_or_canceled_trial_session_cannot_be_rescheduled(self):
+        session = self._future_trial_session()
+        session.status = 'canceled'
+        session.save(update_fields=['status'])
+
+        response = self.client.post('/CSAA/admin/trialBooking/reschedule', {
+            'session_id': session.id,
+            'date': '2099-09-22',
+            'mode': 'existing',
+            'lesson_id': self.robotics.id,
+            'start': '16:00',
+        }, HTTP_ADMINTOKEN=self.admin.admin_token).json()
+
+        self.assertEqual(response['code'], 1, response)
+        self.assertIn('future active', response['msg'])
+
+    def test_trial_reschedule_does_not_change_regular_student_enrollment(self):
+        session = self._future_trial_session()
+        regular_order = Order.objects.get(child=self.regular_student)
+        before = {
+            'thing_id': regular_order.thing_id,
+            'term_id': regular_order.term_id,
+            'status': regular_order.status,
+            'expect_time': regular_order.expect_time,
+            'return_time': regular_order.return_time,
+        }
+
+        response = self.client.post('/CSAA/admin/trialBooking/reschedule', {
+            'session_id': session.id,
+            'date': '2099-09-22',
+            'mode': 'existing',
+            'lesson_id': self.robotics.id,
+            'start': '16:30',
+        }, HTTP_ADMINTOKEN=self.admin.admin_token).json()
+
+        self.assertEqual(response['code'], 0, response)
+        regular_order.refresh_from_db()
+        self.assertEqual({
+            'thing_id': regular_order.thing_id,
+            'term_id': regular_order.term_id,
+            'status': regular_order.status,
+            'expect_time': regular_order.expect_time,
+            'return_time': regular_order.return_time,
+        }, before)
+        self.assertEqual(Order.objects.filter(child=self.regular_student).count(), 1)
+
+    def test_rescheduling_one_trial_session_leaves_sibling_session_unchanged(self):
+        session = self._future_trial_session()
+        sibling = AdminTrialSession.objects.create(
+            package_key=session.package_key,
+            session_index=2,
+            student=self.student,
+            lesson=self.coding,
+            room=self.other_room,
+            course_name='Scratch',
+            booking_mode='existing',
+            teacher_name='David',
+            session_date=datetime.date(2099, 9, 16),
+            starts_at=datetime.time(16, 0),
+            ends_at=datetime.time(17, 30),
+            created_by=self.admin,
+        )
+        sibling_before = (
+            sibling.lesson_id, sibling.room_id, sibling.course_name,
+            sibling.session_date, sibling.starts_at, sibling.ends_at,
+            sibling.teacher_name,
+        )
+
+        response = self.client.post('/CSAA/admin/trialBooking/reschedule', {
+            'session_id': session.id,
+            'date': '2099-09-22',
+            'mode': 'existing',
+            'lesson_id': self.robotics.id,
+            'start': '16:30',
+        }, HTTP_ADMINTOKEN=self.admin.admin_token).json()
+
+        self.assertEqual(response['code'], 0, response)
+        sibling.refresh_from_db()
+        self.assertEqual((
+            sibling.lesson_id, sibling.room_id, sibling.course_name,
+            sibling.session_date, sibling.starts_at, sibling.ends_at,
+            sibling.teacher_name,
+        ), sibling_before)
+
+    def test_trial_session_can_move_to_a_flexible_slot(self):
+        session = self._future_trial_session()
+        future_term = Term.objects.create(
+            title='2099 Flexible Trial Term',
+            expect_time=datetime.datetime(2099, 9, 1),
+            return_time=datetime.datetime(2099, 10, 31),
+        )
+        creator, _ = Course.objects.get_or_create(title='Creator')
+        permission = RoomCoursePermission.objects.create(
+            room=self.room, term=future_term, updated_by=self.admin,
+        )
+        permission.courses.add(creator)
+
+        response = self.client.post('/CSAA/admin/trialBooking/reschedule', {
+            'session_id': session.id,
+            'date': '2099-09-22',
+            'mode': 'flexible',
+            'room_id': self.room.id,
+            'start': '17:00',
+        }, HTTP_ADMINTOKEN=self.admin.admin_token).json()
+
+        self.assertEqual(response['code'], 0, response)
+        session.refresh_from_db()
+        self.assertEqual(session.booking_mode, 'flexible')
+        self.assertIsNone(session.lesson_id)
+        self.assertEqual(session.room_id, self.room.id)
+        self.assertEqual(session.course_name, 'Creator')
+        self.assertEqual(session.teacher_name, 'Frieda')
+        self.assertEqual(session.starts_at, datetime.time(17, 0))
+        self.assertEqual(session.ends_at, datetime.time(18, 30))
+
+    def test_trial_reschedule_rejects_a_full_target_room(self):
+        session = self._future_trial_session()
+        for index, student in enumerate((self.other_student, self.regular_student), start=1):
+            AdminTrialSession.objects.create(
+                student=student,
+                session_index=index,
+                lesson=self.robotics,
+                room=self.room,
+                course_name='Creator',
+                booking_mode='existing',
+                session_date=datetime.date(2099, 9, 22),
+                starts_at=datetime.time(16, 0),
+                ends_at=datetime.time(17, 30),
+                created_by=self.admin,
+            )
+
+        response = self.client.post('/CSAA/admin/trialBooking/reschedule', {
+            'session_id': session.id,
+            'date': '2099-09-22',
+            'mode': 'existing',
+            'lesson_id': self.robotics.id,
+            'start': '16:00',
+        }, HTTP_ADMINTOKEN=self.admin.admin_token).json()
+
+        self.assertEqual(response['code'], 1, response)
+        self.assertIn('is full', response['msg'])
+        session.refresh_from_db()
+        self.assertEqual(session.session_date, datetime.date(2099, 9, 15))
+
+    def test_past_trial_session_cannot_be_rescheduled(self):
+        session = self._future_trial_session(datetime.date(2026, 11, 10))
+
+        response = self.client.post('/CSAA/admin/trialBooking/reschedule', {
+            'session_id': session.id,
+            'date': '2099-09-22',
+            'mode': 'existing',
+            'lesson_id': self.robotics.id,
+            'start': '16:00',
+        }, HTTP_ADMINTOKEN=self.admin.admin_token).json()
+
+        self.assertEqual(response['code'], 1, response)
+        self.assertIn('future active', response['msg'])
+
+    def test_trial_teachers_can_be_completed_later_and_receive_conversion_bonus(self):
+        teachers = self.client.get(
+            '/CSAA/admin/trialBooking/teachers',
+            HTTP_ADMINTOKEN=self.admin.admin_token,
+        ).json()
+        self.assertEqual(teachers['code'], 0, teachers)
+        self.assertEqual(teachers['data'], [
+            'Coco', 'Frieda', 'Harsh', 'Tathony', 'Jayson',
+            'Anna', 'Michael', 'David', 'Joe',
+        ])
+
+        created = self._book('Trial Teacher Student', ['Frieda', ''])
+        self.assertEqual(created['code'], 0, created)
+        student = Child.objects.get(pk=created['data']['student_id'])
+        sessions = list(AdminTrialSession.objects.filter(student=student).order_by('session_index'))
+        self.assertEqual([session.teacher_name for session in sessions], ['Frieda', ''])
+
+        invalid_teacher = self.client.post(
+            '/CSAA/admin/trialBooking/teacher',
+            {'session_id': sessions[1].id, 'teacher_name': 'Unknown Teacher'},
+            HTTP_ADMINTOKEN=self.admin.admin_token,
+        ).json()
+        self.assertEqual(invalid_teacher['code'], 1, invalid_teacher)
+
+        teacher_update = self.client.post(
+            '/CSAA/admin/trialBooking/teacher',
+            {'session_id': sessions[1].id, 'teacher_name': 'Jayson'},
+            HTTP_ADMINTOKEN=self.admin.admin_token,
+        ).json()
+        self.assertEqual(teacher_update['code'], 0, teacher_update)
+        self.assertEqual(teacher_update['data']['bonus_status'], 'not_eligible')
+
+        converted = self.client.post(
+            '/CSAA/admin/student/addCourse',
+            {
+                'student': student.id,
+                'term': self.term.id,
+                'thing': self.coding.thing_id,
+                'start_date': '2026-09-30',
+                'end_date': '2026-10-28',
+            },
+            HTTP_ADMINTOKEN=self.admin.admin_token,
+        ).json()
+        self.assertEqual(converted['code'], 0, converted)
+        self.assertEqual(converted['data']['converted_trial_sessions'], 2)
+
+        sessions = list(AdminTrialSession.objects.filter(student=student).order_by('session_index'))
+        self.assertTrue(all(session.converted_time for session in sessions))
+        self.assertTrue(all(session.converted_order_id == converted['data']['order_id'] for session in sessions))
+        self.assertTrue(all(session.conversion_recorded_by_id == self.admin.id for session in sessions))
+        self.assertTrue(all(session.outcome_status == 'converted' for session in sessions))
+
+        detail = self.client.get(
+            '/CSAA/admin/student/detail', {'id': student.id},
+            HTTP_ADMINTOKEN=self.admin.admin_token,
+        ).json()['data']
+        package = detail['trial_packages'][0]
+        self.assertTrue(package['converted'])
+        self.assertEqual(
+            [course['bonus_status'] for course in package['courses']],
+            ['eligible', 'eligible'],
+        )
+
+        teacher_clear = self.client.post(
+            '/CSAA/admin/trialBooking/teacher',
+            {'session_id': sessions[1].id, 'teacher_name': ''},
+            HTTP_ADMINTOKEN=self.admin.admin_token,
+        ).json()
+        self.assertEqual(teacher_clear['code'], 0, teacher_clear)
+        self.assertEqual(teacher_clear['data']['bonus_status'], 'teacher_required')
+
+        report = self.client.get(
+            '/CSAA/admin/trialBooking/report',
+            HTTP_ADMINTOKEN=self.admin.admin_token,
+        ).json()['data']
+        self.assertEqual(report['summary']['converted'], 1)
+        self.assertEqual(report['summary']['conversion_rate'], 100.0)
+        self.assertEqual(report['rows'][0]['outcome_status'], 'converted')
+        self.assertEqual(report['rows'][0]['converted_course'], 'Scratch')
+
+    def test_completed_trial_can_record_not_converted_outcome_and_report_rate(self):
+        created = self._book('Not Converted Trial', ['Coco', 'David'])
+        self.assertEqual(created['code'], 0, created)
+
+        outcome = self.client.post(
+            '/CSAA/admin/trialBooking/outcome',
+            {
+                'package_key': created['data']['package_key'],
+                'outcome_status': 'not_converted',
+                'note': 'Family chose not to continue.',
+            },
+            HTTP_ADMINTOKEN=self.admin.admin_token,
+        ).json()
+        self.assertEqual(outcome['code'], 0, outcome)
+
+        sessions = AdminTrialSession.objects.filter(package_key=created['data']['package_key'])
+        self.assertEqual(sessions.filter(outcome_status='not_converted').count(), 2)
+        self.assertTrue(all(session.outcome_time for session in sessions))
+
+        report = self.client.get(
+            '/CSAA/admin/trialBooking/report',
+            HTTP_ADMINTOKEN=self.admin.admin_token,
+        ).json()['data']
+        self.assertEqual(report['summary']['total_students'], 1)
+        self.assertEqual(report['summary']['not_converted'], 1)
+        self.assertEqual(report['summary']['conversion_rate'], 0.0)
+        self.assertEqual(report['rows'][0]['teachers'], ['Coco', 'David'])
+
+    def test_formal_course_cannot_be_added_before_final_trial_session_ends(self):
+        created = self._book('Future Trial Student', ['Anna', 'Joe'])
+        self.assertEqual(created['code'], 0, created)
+        student = Child.objects.get(pk=created['data']['student_id'])
+        AdminTrialSession.objects.filter(student=student).update(
+            session_date=datetime.date(2099, 9, 22),
+        )
+
+        response = self.client.post(
+            '/CSAA/admin/student/addCourse',
+            {
+                'student': student.id,
+                'term': self.term.id,
+                'thing': self.coding.thing_id,
+                'start_date': '2026-09-30',
+                'end_date': '2026-10-28',
+            },
+            HTTP_ADMINTOKEN=self.admin.admin_token,
+        ).json()
+
+        self.assertEqual(response['code'], 1, response)
+        self.assertIn('final trial session', response['msg'])
+        self.assertFalse(Order.objects.filter(child=student).exists())
 
     def test_trial_occupies_both_room_slots_and_can_be_canceled(self):
         created = self._book('New Trial Student')
@@ -1984,6 +2722,37 @@ class AdminTrialBookingTests(TestCase):
         self.assertEqual(session.starts_at, datetime.time(16, 30))
         self.assertEqual(session.ends_at, datetime.time(18, 0))
 
+    def test_existing_trial_cannot_extend_past_single_configured_class(self):
+        meeting_room = Tag.objects.create(title='Meeting Room', seat=5)
+        configured_time = Time.objects.create(time='16:00-17:30')
+        modelling = Lesson.objects.create(thing=Thing.objects.create(
+            title='3D Modelling', tag=meeting_room, time=configured_time,
+            day='Thu', status='0',
+        ))
+
+        options = self.client.get('/CSAA/admin/trialBooking/options', {
+            'subject': '3D', 'date': '2026-09-24', 'mode': 'existing',
+        }, HTTP_ADMINTOKEN=self.admin.admin_token).json()
+
+        self.assertEqual(options['code'], 0, options)
+        self.assertEqual(
+            [(item['start'], item['end']) for item in options['data']],
+            [('16:00', '17:30')],
+        )
+
+        rejected = self.client.post('/CSAA/admin/trialBooking/create', json.dumps({
+            'student_name': 'Shifted 3D Trial',
+            'sessions': [
+                {
+                    'mode': 'existing', 'subject': '3D',
+                    'lesson_id': modelling.id, 'date': '2026-09-24', 'start': '16:30',
+                },
+                {'mode': 'existing', 'lesson_id': self.coding.id, 'date': '2026-09-23'},
+            ],
+        }), content_type='application/json', HTTP_ADMINTOKEN=self.admin.admin_token).json()
+        self.assertNotEqual(rejected['code'], 0, rejected)
+        self.assertFalse(Child.objects.filter(name='Shifted 3D Trial').exists())
+
     def test_trial_course_permissions_are_applied_per_course_and_room(self):
         room_five = Tag.objects.create(title='Room 5', seat=4)
         creator, _ = Course.objects.get_or_create(title='Creator')
@@ -2027,6 +2796,36 @@ class AdminTrialBookingTests(TestCase):
         }), content_type='application/json', HTTP_ADMINTOKEN=self.admin.admin_token).json()
         self.assertNotEqual(rejected['code'], 0)
         self.assertFalse(Child.objects.filter(name='Wrong Room Trial Student').exists())
+
+    def test_tech_innovator_is_available_as_its_own_trial_subject(self):
+        tech_room = Tag.objects.create(title='Tech Trial Room', seat=5)
+        tech_course = Course.objects.create(title='Tech Innovator')
+        permission = RoomCoursePermission.objects.create(
+            room=tech_room, term=self.term, updated_by=self.admin,
+        )
+        permission.courses.add(tech_course)
+        tech_time = Time.objects.create(time='16:00-17:30')
+        Lesson.objects.create(thing=Thing.objects.create(
+            title='Tech Innovator', tag=tech_room, time=tech_time,
+            day='Thu', status='0',
+        ))
+
+        existing = self.client.get('/CSAA/admin/trialBooking/options', {
+            'subject': 'Tech Innovator', 'date': '2026-09-24', 'mode': 'existing',
+        }, HTTP_ADMINTOKEN=self.admin.admin_token).json()
+        self.assertEqual(existing['code'], 0, existing)
+        self.assertEqual(
+            [(item['course'], item['start'], item['end']) for item in existing['data']],
+            [('Tech Innovator', '16:00', '17:30')],
+        )
+
+        flexible = self.client.get('/CSAA/admin/trialBooking/options', {
+            'subject': 'Tech Innovator', 'date': '2026-09-24', 'mode': 'flexible',
+        }, HTTP_ADMINTOKEN=self.admin.admin_token).json()
+        self.assertEqual(flexible['code'], 0, flexible)
+        self.assertTrue(flexible['data'])
+        self.assertEqual({item['course'] for item in flexible['data']}, {'Tech Innovator'})
+        self.assertEqual({item['room'] for item in flexible['data']}, {'Tech Trial Room'})
 
     def test_trial_package_templates_and_creator_packages(self):
         templates = self.client.get(
@@ -2191,7 +2990,7 @@ class AdminTrialBookingTests(TestCase):
                 },
                 {
                     'mode': 'existing', 'subject': 'Coding',
-                    'lesson_id': self.coding.id, 'date': '2026-09-23', 'start': '16:30',
+                    'lesson_id': self.coding.id, 'date': '2026-09-23', 'start': '16:00',
                 },
             ],
         }), content_type='application/json', HTTP_ADMINTOKEN=self.admin.admin_token).json()
@@ -2310,3 +3109,165 @@ class InternalAssistantQueryTests(TestCase):
         self.assertIn('no tracked remaining-lesson balance', result['answer'])
         self.assertGreater(result['items'][0]['calendar_estimate'], 0)
         self.assertEqual(result['items'][0]['balance_source'], 'calendar_estimate')
+
+
+class StaffOwnPasswordTests(TestCase):
+    def setUp(self):
+        self.admin = User.objects.create(
+            username='password_admin', password=md5value('AdminPass1!'),
+            role='0', status='0', admin_token='password-admin-token',
+        )
+        self.teacher = User.objects.create(
+            username='password_teacher', password=md5value('TeacherPass1!'),
+            role='2', status='0', admin_token='password-teacher-token',
+        )
+
+    def _change(self, **overrides):
+        data = {
+            'current_password': 'TeacherPass1!',
+            'new_password': 'TeacherPass2!',
+            'confirm_password': 'TeacherPass2!',
+        }
+        data.update(overrides)
+        return self.client.post(
+            '/CSAA/admin/user/changeOwnPassword',
+            data=data,
+            HTTP_ADMINTOKEN=self.teacher.admin_token,
+        )
+
+    def test_teacher_can_change_own_password(self):
+        response = self._change()
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()['code'], 0)
+        self.teacher.refresh_from_db()
+        self.assertEqual(self.teacher.password, md5value('TeacherPass2!'))
+
+    def test_wrong_current_password_does_not_change_password(self):
+        response = self._change(current_password='wrong-password')
+
+        self.assertEqual(response.json()['code'], 1)
+        self.teacher.refresh_from_db()
+        self.assertEqual(self.teacher.password, md5value('TeacherPass1!'))
+
+    def test_teacher_cannot_target_another_user(self):
+        response = self._change(user_id=self.admin.id)
+
+        self.assertEqual(response.json()['code'], 0)
+        self.admin.refresh_from_db()
+        self.teacher.refresh_from_db()
+        self.assertEqual(self.admin.password, md5value('AdminPass1!'))
+        self.assertEqual(self.teacher.password, md5value('TeacherPass2!'))
+
+
+@override_settings(PASSWORD_RESET_ENABLED=False)
+class DisabledPasswordResetTests(TestCase):
+    def test_password_reset_request_and_token_use_are_blocked(self):
+        request_response = self.client.post(
+            '/CSAA/admin/user/requestPasswordReset',
+            data={'identifier': 'admin@example.test'},
+        )
+        reset_response = self.client.post(
+            '/CSAA/admin/user/resetPassword',
+            data={
+                'token': 'unused-token',
+                'new_password': 'NewPassword1!',
+                'confirm_password': 'NewPassword1!',
+            },
+        )
+
+        self.assertEqual(request_response.json()['code'], 1)
+        self.assertEqual(reset_response.json()['code'], 1)
+        self.assertIn('not enabled', request_response.json()['msg'])
+        self.assertIn('not enabled', reset_response.json()['msg'])
+
+
+@override_settings(DEBUG=True, PASSWORD_RESET_ENABLED=True)
+class StaffPasswordResetTests(TestCase):
+    def setUp(self):
+        self.admin = User.objects.create(
+            username='recovery_admin', password=md5value('OldPassword1!'),
+            email='admin@example.test', role='0', status='0',
+            admin_token='active-admin-token', token='active-user-token',
+        )
+
+    def _request_token(self):
+        response = self.client.post(
+            '/CSAA/admin/user/requestPasswordReset',
+            data={'identifier': self.admin.username},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()['code'], 0)
+        reset_url = response.json()['data']['reset_url']
+        return parse_qs(urlparse(reset_url).query)['reset_token'][0]
+
+    def test_reset_link_is_emailed_and_works_once(self):
+        raw_token = self._request_token()
+
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertIn('admin@example.test', mail.outbox[0].to)
+        response = self.client.post(
+            '/CSAA/admin/user/resetPassword',
+            data={
+                'token': raw_token,
+                'new_password': 'NewPassword1!',
+                'confirm_password': 'NewPassword1!',
+            },
+        )
+        self.assertEqual(response.json()['code'], 0)
+        self.assertEqual(response.json()['data']['username'], 'recovery_admin')
+        self.admin.refresh_from_db()
+        self.assertEqual(self.admin.password, md5value('NewPassword1!'))
+        self.assertIsNone(self.admin.admin_token)
+        self.assertIsNone(self.admin.token)
+        self.assertIsNotNone(PasswordResetToken.objects.get(user=self.admin).used_at)
+
+        login = self.client.post(
+            '/CSAA/admin/adminLogin',
+            data={'username': '  RECOVERY_ADMIN  ', 'password': 'NewPassword1!'},
+        )
+        self.assertEqual(login.json()['code'], 0)
+        self.assertEqual(login.json()['data']['username'], 'recovery_admin')
+
+        email_login = self.client.post(
+            '/CSAA/admin/adminLogin',
+            data={'username': 'ADMIN@EXAMPLE.TEST', 'password': 'NewPassword1!'},
+        )
+        self.assertEqual(email_login.json()['code'], 0)
+        self.assertEqual(email_login.json()['data']['username'], 'recovery_admin')
+
+        reused = self.client.post(
+            '/CSAA/admin/user/resetPassword',
+            data={
+                'token': raw_token,
+                'new_password': 'AnotherPassword1!',
+                'confirm_password': 'AnotherPassword1!',
+            },
+        )
+        self.assertEqual(reused.json()['code'], 1)
+
+    def test_unknown_account_does_not_reveal_account_status(self):
+        response = self.client.post(
+            '/CSAA/admin/user/requestPasswordReset',
+            data={'identifier': 'missing@example.test'},
+        )
+
+        self.assertEqual(response.json()['code'], 0)
+        self.assertNotIn('data', response.json())
+        self.assertEqual(len(mail.outbox), 0)
+
+    def test_expired_reset_link_is_rejected(self):
+        raw_token = self._request_token()
+        PasswordResetToken.objects.filter(user=self.admin).update(
+            expires_at=datetime.datetime.now() - datetime.timedelta(minutes=1),
+        )
+
+        response = self.client.post(
+            '/CSAA/admin/user/resetPassword',
+            data={
+                'token': raw_token,
+                'new_password': 'NewPassword1!',
+                'confirm_password': 'NewPassword1!',
+            },
+        )
+        self.assertEqual(response.json()['code'], 1)

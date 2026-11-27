@@ -242,7 +242,10 @@
                 :style="getRoomColorStyle(room.id)"
               >
                 <strong>{{ room.title }}</strong>
-                <span v-if="editingTeacherRoomId !== room.id" class="teacher-name">
+                <span v-if="isRoom3Room(room)" class="teacher-name split-room-label">
+                  Split by A/B
+                </span>
+                <span v-else-if="editingTeacherRoomId !== room.id" class="teacher-name">
                   {{ getTeacherPreset(room.id) }}
                   <button
                     v-if="canManageSchedule"
@@ -310,6 +313,126 @@
                       <span>Room slot</span>
                       <strong>{{ getCellPresentStudentCount(room.id, slot.id) }}/{{ getCellCapacity(room.id, slot.id) }}</strong>
                     </div>
+                    <div
+                      v-if="isRoom3Room(room) && !adjustmentMode"
+                      class="room3-section-board"
+                    >
+                      <section
+                        v-for="sectionLabel in ['Room 3A', 'Room 3B']"
+                        :key="sectionLabel"
+                        class="room3-section-column"
+                      >
+                        <header>
+                          <div>
+                            <strong>{{ sectionLabel }}</strong>
+                            <span v-if="getRoom3SectionTeacher(room.id, slot.id, sectionLabel)">
+                              {{ getRoom3SectionTeacher(room.id, slot.id, sectionLabel) }}
+                            </span>
+                          </div>
+                          <button
+                            v-if="canManageSchedule"
+                            type="button"
+                            class="room3-section-edit"
+                            :title="`Change ${sectionLabel} teacher from an effective date`"
+                            @click="openRoom3TeacherChange(room, slot, sectionLabel)"
+                          >
+                            <edit-outlined />
+                          </button>
+                        </header>
+                        <div class="room3-section-students">
+                          <div
+                            v-for="entry in getRoom3SectionEntries(room.id, slot.id, sectionLabel)"
+                            :key="`${entry.lesson.id}-${entry.student.type}-${entry.student.id || entry.student.name}`"
+                            class="student-row"
+                            :class="`student-${entry.student.type}`"
+                          >
+                            <button
+                              type="button"
+                              class="student-main"
+                              :title="getStudentHoverText(entry.lesson, entry.student)"
+                              @click="openStudentDetail(entry.student)"
+                            >
+                              <span class="student-name">{{ entry.student.name }}</span>
+                              <span class="student-meta">
+                                <small class="room3-course-name">{{ entry.lesson.class_name || 'Class' }}</small>
+                              </span>
+                            </button>
+                            <div
+                              v-if="getCommentStatusLabel(entry.lesson, entry.student) || canMarkAttendance(entry.lesson, entry.student)"
+                              class="student-behavior"
+                            >
+                              <small
+                                v-if="getCommentStatusLabel(entry.lesson, entry.student)"
+                                class="comment-status"
+                                :class="getCommentStatusClass(entry.student)"
+                              >
+                                {{ getCommentStatusLabel(entry.lesson, entry.student) }}
+                              </small>
+                              <button
+                                v-if="canMarkAttendance(entry.lesson, entry.student)"
+                                type="button"
+                                class="attendance-button"
+                                :class="{ absent: entry.student.absentMarked }"
+                                :disabled="savingAttendanceKey === getAttendanceKey(entry.lesson, entry.student)"
+                                :title="entry.student.absentMarked ? 'Clear absent' : 'Mark absent'"
+                                @click="toggleAbsent(entry.lesson, entry.student)"
+                              >
+                                {{ entry.student.absentMarked ? 'Present' : 'Mark absent' }}
+                              </button>
+                            </div>
+                            <button
+                              v-if="canManageSchedule && !entry.lesson.virtual_trial"
+                              type="button"
+                              class="note-button"
+                              :class="{ 'has-note': !!getStudentNote(entry.lesson, entry.student) }"
+                              :title="getStudentNote(entry.lesson, entry.student) || 'Add note'"
+                              @click="openNote(entry.lesson, entry.student)"
+                            >
+                              <edit-outlined />
+                            </button>
+                          </div>
+                        </div>
+                      </section>
+
+                      <section
+                        v-if="getRoom3SectionEntries(room.id, slot.id, '').length"
+                        class="room3-unassigned"
+                      >
+                        <header>
+                          <strong>Needs assignment</strong>
+                          <span>Confirm Room 3A or Room 3B</span>
+                        </header>
+                        <div class="room3-section-students">
+                          <div
+                            v-for="entry in getRoom3SectionEntries(room.id, slot.id, '')"
+                            :key="`unassigned-${entry.lesson.id}-${entry.student.type}-${entry.student.id || entry.student.name}`"
+                            class="student-row room3-unassigned-row"
+                          >
+                            <button
+                              type="button"
+                              class="student-main"
+                              :title="getStudentHoverText(entry.lesson, entry.student)"
+                              @click="openStudentDetail(entry.student)"
+                            >
+                              <span class="student-name">{{ entry.student.name }}</span>
+                              <span class="student-meta">
+                                <small class="room3-course-name">{{ entry.lesson.class_name || 'Class' }}</small>
+                                <small v-if="entry.student.badge">{{ entry.student.badge }}</small>
+                              </span>
+                            </button>
+                            <button
+                              v-if="canManageSchedule && ['normal', 'moved'].includes(entry.student.type)"
+                              type="button"
+                              class="room3-assign-button"
+                              @click="openRoom3StudentAssignment(entry)"
+                            >
+                              {{ entry.student.type === 'moved' ? 'Assign once' : 'Assign' }}
+                            </button>
+                          </div>
+                        </div>
+                      </section>
+                    </div>
+                    <template v-else>
                     <article
                       v-for="{ head: lesson, members } in getCellLessonGroups(room.id, slot.id)"
                       :key="lesson.id"
@@ -334,6 +457,7 @@
                         <span class="lesson-title-line">
                           <strong>{{ lesson.class_name || 'Untitled class' }}</strong>
                           <small v-if="!isStandardHourTime(lesson.time)">{{ lesson.time }}</small>
+                          <small v-if="lesson.class_teacher" class="class-teacher">{{ lesson.class_teacher }}</small>
                         </span>
                       </button>
 
@@ -368,19 +492,22 @@
                             :title="getStudentHoverText(lesson, student)"
                             @click="adjustmentMode
                               ? selectStudentForMove(lesson, student)
-                              : lesson.virtual_trial
-                                ? openStudentDetail(student)
-                                : toDetailPage(lesson)"
+                              : openStudentDetail(student)"
                           >
-                            <span>{{ student.name }}</span>
-                            <small v-if="student.badge">{{ student.badge }}</small>
-                            <small
-                              v-if="getCommentStatusLabel(lesson, student)"
-                              class="comment-status"
-                              :class="getCommentStatusClass(student)"
+                            <span class="student-name">{{ student.name }}</span>
+                            <span
+                              v-if="student.assignedTeacher || student.badge"
+                              class="student-meta"
                             >
-                              {{ getCommentStatusLabel(lesson, student) }}
-                            </small>
+                              <small
+                                v-if="student.assignedTeacher"
+                                class="teacher-assignment"
+                                :title="`${student.sectionLabel || 'Room section'} · ${student.assignedTeacher}`"
+                              >
+                                {{ student.sectionLabel ? `${student.sectionLabel} · ` : '' }}{{ student.assignedTeacher }}
+                              </small>
+                              <small v-if="student.badge">{{ student.badge }}</small>
+                            </span>
                           </button>
                           <button
                             v-if="canManageSchedule && adjustmentMode && student.type === 'normal'"
@@ -391,17 +518,29 @@
                           >
                             <medicine-box-outlined />
                           </button>
-                          <button
-                            v-if="canMarkAttendance(lesson, student)"
-                            type="button"
-                            class="attendance-button"
-                            :class="{ absent: student.absentMarked }"
-                            :disabled="savingAttendanceKey === getAttendanceKey(lesson, student)"
-                            :title="student.absentMarked ? 'Clear absent' : 'Mark absent'"
-                            @click="toggleAbsent(lesson, student)"
+                          <div
+                            v-if="getCommentStatusLabel(lesson, student) || canMarkAttendance(lesson, student)"
+                            class="student-behavior"
                           >
-                            {{ student.absentMarked ? 'Present' : 'Mark absent' }}
-                          </button>
+                            <small
+                              v-if="getCommentStatusLabel(lesson, student)"
+                              class="comment-status"
+                              :class="getCommentStatusClass(student)"
+                            >
+                              {{ getCommentStatusLabel(lesson, student) }}
+                            </small>
+                            <button
+                              v-if="canMarkAttendance(lesson, student)"
+                              type="button"
+                              class="attendance-button"
+                              :class="{ absent: student.absentMarked }"
+                              :disabled="savingAttendanceKey === getAttendanceKey(lesson, student)"
+                              :title="student.absentMarked ? 'Clear absent' : 'Mark absent'"
+                              @click="toggleAbsent(lesson, student)"
+                            >
+                              {{ student.absentMarked ? 'Present' : 'Mark absent' }}
+                            </button>
+                          </div>
                           <a-popconfirm
                             v-if="getSavedAdjustment(lesson, student)"
                             :title="getRevertConfirmation(getSavedAdjustment(lesson, student)!)"
@@ -419,7 +558,7 @@
                             </button>
                           </a-popconfirm>
                           <button
-                            v-if="!lesson.virtual_trial"
+                            v-if="canManageSchedule && !lesson.virtual_trial"
                             type="button"
                             class="note-button"
                             :class="{ 'has-note': !!getStudentNote(lesson, student) }"
@@ -432,6 +571,7 @@
                         </template>
                       </div>
                     </article>
+                    </template>
                     <div
                       v-for="lesson in getContinuingLessons(room.id, slot.id)"
                       :key="`continuing-${lesson.id}`"
@@ -470,6 +610,7 @@
       </div>
 
       <a-modal
+        v-if="canManageSchedule"
         v-model:visible="noteModal.visible"
         title="Student note"
         ok-text="Save"
@@ -488,6 +629,99 @@
           show-count
           placeholder="Add a note for this student and class date"
         />
+      </a-modal>
+
+      <a-modal
+        v-model:visible="room3StudentModal.visible"
+        :title="room3StudentModal.temporary ? 'Assign temporary student to Room 3 section' : 'Assign student to Room 3 section'"
+        :ok-text="room3StudentModal.temporary ? 'Save for this date only' : 'Save assignment'"
+        cancel-text="Cancel"
+        :confirm-loading="room3StudentModal.saving"
+        @ok="saveRoom3StudentAssignment"
+      >
+        <div class="note-context">
+          <strong>{{ room3StudentModal.studentName }}</strong>
+          <span>{{ room3StudentModal.courseName }} · {{ room3StudentModal.timeLabel }}</span>
+        </div>
+        <a-alert
+          v-if="room3StudentModal.temporary"
+          class="room3-modal-alert"
+          type="info"
+          show-icon
+          message="This assignment applies only to this temporary move. It does not change the student's regular class or teacher statistics."
+        />
+        <a-form layout="vertical">
+          <a-form-item label="Room section">
+            <a-radio-group
+              v-model:value="room3StudentModal.sectionLabel"
+              button-style="solid"
+              class="room3-section-selector"
+              @change="onRoom3StudentSectionChange"
+            >
+              <a-radio-button value="Room 3A">Room 3A</a-radio-button>
+              <a-radio-button value="Room 3B">Room 3B</a-radio-button>
+            </a-radio-group>
+          </a-form-item>
+          <a-form-item label="Teacher">
+            <a-select
+              v-model:value="room3StudentModal.teacherName"
+              :options="room3TeacherOptions"
+              placeholder="Select teacher"
+            />
+          </a-form-item>
+          <a-form-item label="Effective date">
+            <a-date-picker
+              v-model:value="room3StudentModal.effectiveDate"
+              :allow-clear="false"
+              :disabled="room3StudentModal.temporary"
+              :disabled-date="disableRoom3StudentDate"
+              style="width: 100%"
+            />
+          </a-form-item>
+          <a-form-item label="Note">
+            <a-input v-model:value="room3StudentModal.note" :maxlength="500" />
+          </a-form-item>
+        </a-form>
+      </a-modal>
+
+      <a-modal
+        v-model:visible="room3TeacherModal.visible"
+        :title="`Change ${room3TeacherModal.sectionLabel} teacher`"
+        ok-text="Save teacher change"
+        cancel-text="Cancel"
+        :confirm-loading="room3TeacherModal.saving"
+        @ok="saveRoom3TeacherChange"
+      >
+        <div class="note-context">
+          <strong>{{ room3TeacherModal.sectionLabel }}</strong>
+          <span>{{ room3TeacherModal.day }} · {{ room3TeacherModal.timeLabel }}</span>
+        </div>
+        <a-alert
+          message="Students remain in the same Room 3 section. Teacher history changes from the selected date."
+          type="info"
+          show-icon
+          class="room3-modal-alert"
+        />
+        <a-form layout="vertical">
+          <a-form-item label="Teacher">
+            <a-select
+              v-model:value="room3TeacherModal.teacherName"
+              :options="room3TeacherOptions"
+              placeholder="Select teacher"
+            />
+          </a-form-item>
+          <a-form-item label="Effective date">
+            <a-date-picker
+              v-model:value="room3TeacherModal.effectiveDate"
+              :allow-clear="false"
+              :disabled-date="disableRoom3TeacherDate"
+              style="width: 100%"
+            />
+          </a-form-item>
+          <a-form-item label="Note">
+            <a-input v-model:value="room3TeacherModal.note" :maxlength="500" />
+          </a-form-item>
+        </a-form>
       </a-modal>
 
       <a-modal
@@ -605,6 +839,12 @@ import {
   revertApi as revertPermanentApi,
 } from '/@/api/admin/permanent-course-change';
 import { markAbsentApi } from '/@/api/admin/student-attendance';
+import {
+  assignStudentApi as assignRoom3StudentApi,
+  assignTemporaryStudentApi as assignTemporaryRoom3StudentApi,
+  changeSectionTeacherApi as changeRoom3SectionTeacherApi,
+  sectionsApi as room3SectionsApi,
+} from '/@/api/admin/room3-assignment';
 import { listApi as listNotesApi, saveApi as saveNoteApi } from '/@/api/admin/student-lesson-note';
 import {
   saveStaffAnnouncementApi,
@@ -641,6 +881,8 @@ interface ScheduleStudent {
   status: number;
   comment_done?: boolean;
   absent_marked?: boolean;
+  assigned_teacher?: string;
+  section_label?: string;
 }
 
 interface AdjustmentStudent {
@@ -654,6 +896,8 @@ interface AdjustmentStudent {
   lesson_count_delta?: number;
   comment_done?: boolean;
   absent_marked?: boolean;
+  assigned_teacher?: string;
+  section_label?: string;
 }
 
 interface TrialStudent {
@@ -687,8 +931,10 @@ interface LessonItem {
   thing: number;
   thing_id?: number;
   class_name?: string;
+  class_teacher?: string;
   day?: string;
   time?: string;
+  time_id?: number;
   room_id?: number;
   room_name?: string;
   room_capacity?: number | string;
@@ -713,6 +959,13 @@ interface DisplayStudent {
   title?: string;
   commentDone?: boolean;
   absentMarked?: boolean;
+  assignedTeacher?: string;
+  sectionLabel?: string;
+}
+
+interface Room3SectionEntry {
+  lesson: LessonItem;
+  student: DisplayStudent;
 }
 
 interface DraftAction {
@@ -858,6 +1111,8 @@ const announcementDraft = ref('');
 const editingAnnouncement = ref(false);
 const savingAnnouncement = ref(false);
 const teacherAssignments = ref<Record<string, string>>({});
+const room3SectionTeachers = ref<Record<string, string>>({});
+const room3Teachers = ref<string[]>([]);
 const editingTeacherRoomId = ref<number | null>(null);
 const inlineTeacherDraft = ref('');
 const savingInlineTeacherRoomId = ref<number | null>(null);
@@ -866,6 +1121,38 @@ const canManageSchedule = computed(() => localStorage.getItem(ADMIN_USER_ROLE) !
 const selectedMoveCourse = computed(() =>
   String(draggedStudent.value?.lesson.class_name || 'Course').trim()
 );
+const room3TeacherOptions = computed(() => room3Teachers.value.map((name) => ({
+  value: name,
+  label: name,
+})));
+const room3StudentModal = reactive({
+  visible: false,
+  saving: false,
+  orderId: 0,
+  temporary: false,
+  studentName: '',
+  courseName: '',
+  roomId: 0,
+  timeId: 0,
+  timeLabel: '',
+  day: '',
+  sectionLabel: '',
+  teacherName: undefined as string | undefined,
+  effectiveDate: dayjs(),
+  note: '',
+});
+const room3TeacherModal = reactive({
+  visible: false,
+  saving: false,
+  roomId: 0,
+  timeId: 0,
+  timeLabel: '',
+  day: '',
+  sectionLabel: '',
+  teacherName: undefined as string | undefined,
+  effectiveDate: dayjs(),
+  note: '',
+});
 
 const visibleDates = computed(() => {
   const daysSinceSaturday = (selectedDate.value.day() + 1) % 7;
@@ -874,7 +1161,11 @@ const visibleDates = computed(() => {
 });
 
 const boardGridStyle = computed(() => ({
-  gridTemplateColumns: `96px repeat(${rooms.value.length}, minmax(230px, 1fr))`,
+  gridTemplateColumns: `96px ${rooms.value.map((room) => (
+    String(room.title || '').trim().toLowerCase() === 'room 3'
+      ? '520px'
+      : '260px'
+  )).join(' ')}`,
 }));
 
 const displayedTimeSlots = computed(() => {
@@ -972,7 +1263,8 @@ const saveAnnouncement = async () => {
 };
 
 const startTeacherEdit = (roomId: number) => {
-  if (!canManageSchedule.value) {
+  const room = rooms.value.find((item) => item.id === roomId);
+  if (!canManageSchedule.value || (room && isRoom3Room(room))) {
     return;
   }
   editingTeacherRoomId.value = roomId;
@@ -1027,6 +1319,7 @@ const loadSelectedDate = async () => {
   try {
     if (selectedDayCode.value === 'Mon') {
       lessons.value = [];
+      await loadRoom3Sections();
       loadStudentNotes();
       return;
     }
@@ -1034,6 +1327,7 @@ const loadSelectedDate = async () => {
       date: selectedDate.value.format('YYYY-MM-DD'),
     });
     lessons.value = lessonResponse.data || [];
+    await loadRoom3Sections();
     loadStudentNotes();
     await loadSavedAdjustments();
   } catch (error) {
@@ -1041,6 +1335,29 @@ const loadSelectedDate = async () => {
     console.log(error);
   } finally {
     loading.value = false;
+  }
+};
+
+const room3SectionKey = (timeId: number, sectionLabel: string) => `${timeId}:${sectionLabel}`;
+
+const loadRoom3Sections = async () => {
+  try {
+    const response = await room3SectionsApi({
+      date: selectedDate.value.format('YYYY-MM-DD'),
+    });
+    if (response.code !== 0) {
+      room3SectionTeachers.value = {};
+      return;
+    }
+    const next: Record<string, string> = {};
+    (response.data?.sections || []).forEach((item: any) => {
+      next[room3SectionKey(Number(item.time_id), item.section_label)] = item.teacher_name;
+    });
+    room3SectionTeachers.value = next;
+    room3Teachers.value = response.data?.teachers || room3Teachers.value;
+  } catch (error) {
+    room3SectionTeachers.value = {};
+    console.log(error);
   }
 };
 
@@ -1157,6 +1474,8 @@ const getDisplayStudents = (lesson: LessonItem): DisplayStudent[] => {
       title: student.term_title,
       commentDone: !!student.comment_done,
       absentMarked: !!student.absent_marked,
+      assignedTeacher: student.assigned_teacher,
+      sectionLabel: student.section_label,
     }));
 
   const canceledStudents: DisplayStudent[] = canceled.map((student) => ({
@@ -1222,6 +1541,8 @@ const getDisplayStudents = (lesson: LessonItem): DisplayStudent[] => {
     title: student.term_title,
     commentDone: !!student.comment_done,
     absentMarked: !!student.absent_marked,
+    assignedTeacher: student.assigned_teacher,
+    sectionLabel: student.section_label,
   }));
 
   const sickStudents: DisplayStudent[] = (lesson.sick_leave_students || []).map((student) => ({
@@ -1281,6 +1602,158 @@ const getVisibleStudents = (lesson: LessonItem) => {
     return students;
   }
   return students.filter((student) => student.name.toLowerCase().includes(keyword));
+};
+
+const isRoom3Room = (room: RoomItem) => (
+  String(room.title || '').trim().toLowerCase() === 'room 3'
+);
+
+const getRoom3SectionEntries = (
+  roomId: number,
+  timeId: number,
+  sectionLabel: string,
+): Room3SectionEntry[] => {
+  const knownSections = new Set(['Room 3A', 'Room 3B']);
+  return getCellLessons(roomId, timeId)
+    .flatMap((lesson) => getVisibleStudents(lesson).map((student) => ({ lesson, student })))
+    .filter(({ student }) => sectionLabel
+      ? student.sectionLabel === sectionLabel
+      : !knownSections.has(student.sectionLabel || ''))
+    .sort((left, right) => left.student.name.localeCompare(right.student.name));
+};
+
+const getRoom3SectionTeacher = (roomId: number, timeId: number, sectionLabel: string) => {
+  const configured = room3SectionTeachers.value[room3SectionKey(timeId, sectionLabel)];
+  if (configured) {
+    return configured;
+  }
+  const names = Array.from(new Set(
+    getRoom3SectionEntries(roomId, timeId, sectionLabel)
+      .map(({ student }) => student.assignedTeacher)
+      .filter((name): name is string => !!name)
+  ));
+  return names.join(' / ');
+};
+
+const openRoom3StudentAssignment = (entry: Room3SectionEntry) => {
+  const orderId = Number(entry.student.id || 0);
+  const timeId = Number(entry.lesson.time_id || 0);
+  if (!canManageSchedule.value || !orderId || !timeId) {
+    message.error('This student enrollment is missing its Room 3 schedule information');
+    return;
+  }
+  room3StudentModal.orderId = orderId;
+  room3StudentModal.temporary = entry.student.type === 'moved';
+  room3StudentModal.studentName = entry.student.name;
+  room3StudentModal.courseName = entry.lesson.class_name || 'Class';
+  room3StudentModal.roomId = Number(entry.lesson.room_id || 0);
+  room3StudentModal.timeId = timeId;
+  room3StudentModal.timeLabel = entry.lesson.time || '';
+  room3StudentModal.day = entry.lesson.day || selectedDayCode.value;
+  room3StudentModal.sectionLabel = '';
+  room3StudentModal.teacherName = undefined;
+  room3StudentModal.effectiveDate = selectedDate.value;
+  room3StudentModal.note = room3StudentModal.temporary
+    ? 'Temporary Room 3 assignment for this date only'
+    : 'Assigned by school administrator';
+  room3StudentModal.visible = true;
+};
+
+const onRoom3StudentSectionChange = () => {
+  const teacher = room3SectionTeachers.value[
+    room3SectionKey(room3StudentModal.timeId, room3StudentModal.sectionLabel)
+  ] || getRoom3SectionTeacher(
+    room3StudentModal.roomId,
+    room3StudentModal.timeId,
+    room3StudentModal.sectionLabel,
+  );
+  room3StudentModal.teacherName = room3Teachers.value.includes(teacher) ? teacher : undefined;
+};
+
+const disableRoom3StudentDate = (date: Dayjs) => (
+  date.day() !== dayCodes.indexOf(room3StudentModal.day)
+);
+
+const saveRoom3StudentAssignment = async () => {
+  if (!room3StudentModal.sectionLabel || !room3StudentModal.teacherName || !room3StudentModal.effectiveDate) {
+    message.warning('Choose a Room 3 section, teacher, and effective date');
+    return;
+  }
+  room3StudentModal.saving = true;
+  try {
+    const payload = {
+      section_label: room3StudentModal.sectionLabel,
+      teacher_name: room3StudentModal.teacherName,
+    };
+    const response = room3StudentModal.temporary
+      ? await assignTemporaryRoom3StudentApi({
+          ...payload,
+          adjustment_id: room3StudentModal.orderId,
+          lesson_date: room3StudentModal.effectiveDate.format('YYYY-MM-DD'),
+        })
+      : await assignRoom3StudentApi({
+          ...payload,
+          order_id: room3StudentModal.orderId,
+          effective_date: room3StudentModal.effectiveDate.format('YYYY-MM-DD'),
+          note: room3StudentModal.note,
+        });
+    if (response.code !== 0) {
+      message.error(response.msg || 'Failed to assign student');
+      return;
+    }
+    room3StudentModal.visible = false;
+    message.success(`${room3StudentModal.studentName} assigned to ${room3StudentModal.sectionLabel}${room3StudentModal.temporary ? ' for this date only' : ''}`);
+    await loadSelectedDate();
+  } catch (error: any) {
+    message.error(error?.msg || 'Failed to assign student');
+  } finally {
+    room3StudentModal.saving = false;
+  }
+};
+
+const openRoom3TeacherChange = (room: RoomItem, slot: TimeItem, sectionLabel: string) => {
+  if (!canManageSchedule.value) return;
+  room3TeacherModal.roomId = Number(room.id);
+  room3TeacherModal.timeId = Number(slot.id);
+  room3TeacherModal.timeLabel = slot.time;
+  room3TeacherModal.day = selectedDayCode.value;
+  room3TeacherModal.sectionLabel = sectionLabel;
+  const teacher = getRoom3SectionTeacher(room.id, slot.id, sectionLabel);
+  room3TeacherModal.teacherName = room3Teachers.value.includes(teacher) ? teacher : undefined;
+  room3TeacherModal.effectiveDate = selectedDate.value;
+  room3TeacherModal.note = 'Room 3 section teacher change';
+  room3TeacherModal.visible = true;
+};
+
+const disableRoom3TeacherDate = (date: Dayjs) => date.day() !== selectedDate.value.day();
+
+const saveRoom3TeacherChange = async () => {
+  if (!room3TeacherModal.teacherName || !room3TeacherModal.effectiveDate) {
+    message.warning('Choose a teacher and effective date');
+    return;
+  }
+  room3TeacherModal.saving = true;
+  try {
+    const response = await changeRoom3SectionTeacherApi({
+      day: room3TeacherModal.day,
+      time_id: room3TeacherModal.timeId,
+      section_label: room3TeacherModal.sectionLabel,
+      teacher_name: room3TeacherModal.teacherName,
+      effective_date: room3TeacherModal.effectiveDate.format('YYYY-MM-DD'),
+      note: room3TeacherModal.note,
+    });
+    if (response.code !== 0) {
+      message.error(response.msg || 'Failed to change Room 3 teacher');
+      return;
+    }
+    room3TeacherModal.visible = false;
+    message.success(`Teacher saved for ${room3TeacherModal.sectionLabel}; ${response.data?.updated_count || 0} students updated`);
+    await loadSelectedDate();
+  } catch (error: any) {
+    message.error(error?.msg || 'Failed to change Room 3 teacher');
+  } finally {
+    room3TeacherModal.saving = false;
+  }
 };
 
 const matchesStudentSearch = (lesson: LessonItem) => {
@@ -1628,6 +2101,12 @@ const clearSelectedStudent = () => {
   draggedStudent.value = null;
 };
 
+const hasDraftForSourceLesson = (studentId?: number, sourceLessonId?: number) => (
+  draftActions.value.some((action) =>
+    action.student_id === studentId && action.source_lesson_id === sourceLessonId
+  )
+);
+
 const selectDateForMove = () => {
   if (draggedStudent.value) {
     message.info('Choose a date from the left, then click the target class.');
@@ -1644,7 +2123,7 @@ const canAcceptDrop = (targetLesson: LessonItem) => {
   if (sourceLessonId === targetLessonId) {
     return false;
   }
-  if (draftActions.value.some((action) => action.student_id === dragged.student.studentId)) {
+  if (hasDraftForSourceLesson(dragged.student.studentId, sourceLessonId)) {
     return false;
   }
   const capacity = getLessonCapacity(targetLesson);
@@ -1664,7 +2143,7 @@ const getDropTargetTitle = (targetLesson: LessonItem) => {
   if (sourceLessonId === targetLessonId) {
     return 'This is the current class';
   }
-  if (draftActions.value.some((action) => action.student_id === dragged.student.studentId)) {
+  if (hasDraftForSourceLesson(dragged.student.studentId, sourceLessonId)) {
     return 'This student already has an unsaved adjustment';
   }
   const capacity = getLessonCapacity(targetLesson);
@@ -1716,7 +2195,10 @@ const canAcceptCellTarget = (room: RoomItem, slot: TimeItem) =>
   !!draggedStudent.value &&
   !isSelectedSourceCell(room, slot) &&
   !isCellFull(room.id, slot.id) &&
-  !draftActions.value.some((action) => action.student_id === draggedStudent.value?.student.studentId);
+  !hasDraftForSourceLesson(
+    draggedStudent.value.student.studentId,
+    Number(draggedStudent.value.lesson.lesson_id || draggedStudent.value.lesson.id),
+  );
 
 const getCellTargetTitle = (room: RoomItem, slot: TimeItem) => {
   if (isSelectedSourceCell(room, slot)) {
@@ -1734,7 +2216,8 @@ const dropStudentToCell = async (room: RoomItem, slot: TimeItem) => {
   }
   stopAutoScroll();
   const dragged = draggedStudent.value;
-  if (draftActions.value.some((action) => action.student_id === dragged.student.studentId)) {
+  const sourceLessonId = Number(dragged.lesson.lesson_id || dragged.lesson.id);
+  if (hasDraftForSourceLesson(dragged.student.studentId, sourceLessonId)) {
     message.warning('This student already has an unsaved adjustment');
     return;
   }
@@ -1814,11 +2297,12 @@ const openSickLeave = (lesson: LessonItem, student: DisplayStudent) => {
   if (!canManageSchedule.value) {
     return;
   }
-  if (draftActions.value.some((action) => action.student_id === student.studentId)) {
+  const sourceLessonId = Number(lesson.lesson_id || lesson.id);
+  if (hasDraftForSourceLesson(student.studentId, sourceLessonId)) {
     message.warning('This student already has an unsaved adjustment');
     return;
   }
-  sickModal.lessonId = Number(lesson.lesson_id || lesson.id);
+  sickModal.lessonId = sourceLessonId;
   sickModal.studentId = student.studentId;
   sickModal.studentName = student.name;
   sickModal.className = lesson.class_name || 'Untitled class';
@@ -2702,6 +3186,145 @@ const selectNextDay = () => {
   margin-top: 6px;
 }
 
+.room3-section-board {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 2px;
+}
+
+.room3-section-column,
+.room3-unassigned {
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid #3f8f59;
+  border-radius: 2px;
+  background: #dff1e4;
+}
+
+.room3-section-column:nth-child(2) {
+  border-color: #72b989;
+  background: #eef9f1;
+}
+
+.room3-section-column > header,
+.room3-unassigned > header {
+  min-height: 38px;
+  padding: 5px 7px;
+  border-bottom: 1px solid rgba(71, 84, 103, 0.18);
+  display: flex;
+  justify-content: center;
+  gap: 1px;
+}
+
+.room3-section-column > header {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.room3-section-column > header > div,
+.room3-unassigned > header {
+  display: flex;
+  flex-direction: column;
+}
+
+.room3-section-column > header strong,
+.room3-unassigned > header strong {
+  color: #245c37;
+  font-size: 12px;
+  line-height: 16px;
+}
+
+.room3-section-column > header span,
+.room3-unassigned > header span {
+  overflow: hidden;
+  color: #4d7359;
+  font-size: 10px;
+  line-height: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.room3-section-students {
+  min-height: 42px;
+  display: grid;
+  gap: 5px;
+  padding: 6px;
+}
+
+.room3-course-name {
+  max-width: 70px;
+  overflow: hidden;
+  color: #475467;
+  text-overflow: ellipsis;
+  text-transform: none;
+  white-space: nowrap;
+}
+
+.room3-unassigned {
+  grid-column: 1 / -1;
+  border-color: #9ac9a7;
+  background: #f4faf5;
+}
+
+.room3-unassigned .room3-section-students {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.room3-unassigned-row {
+  border-color: #9ac9a7;
+}
+
+.room3-section-edit {
+  width: 24px;
+  height: 24px;
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: #245c37;
+  cursor: pointer;
+  padding: 0;
+}
+
+.room3-section-edit:hover {
+  background: rgba(255, 255, 255, 0.72);
+}
+
+.room3-assign-button {
+  flex: none;
+  align-self: stretch;
+  border: 0;
+  border-left: 1px solid #9ac9a7;
+  background: #e7f6ea;
+  color: #24613a;
+  cursor: pointer;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 0 10px;
+}
+
+.room3-assign-button:hover {
+  background: #d4eedb;
+}
+
+.room3-modal-alert {
+  margin-bottom: 16px;
+}
+
+.room3-section-selector {
+  display: flex;
+  width: 100%;
+}
+
+.room3-section-selector :deep(.ant-radio-button-wrapper) {
+  flex: 1;
+  text-align: center;
+}
+
 .lesson-heading {
   width: 100%;
   min-height: 28px;
@@ -2789,38 +3412,66 @@ const selectNextDay = () => {
 .student-main {
   min-width: 0;
   flex: 1 1 auto;
-  min-height: 30px;
+  min-height: 42px;
   border: 0;
   background: transparent;
   color: inherit;
   cursor: pointer;
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: center;
+  gap: 2px;
   padding: 4px 7px;
   text-align: left;
 }
 
-.student-main span {
+.student-main > .student-name {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: 12px;
+  font-weight: 600;
+  line-height: 16px;
+}
+
+.student-meta {
+  min-width: 0;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  gap: 4px;
 }
 
 .student-main small {
-  flex: 0 0 auto;
+  min-width: 0;
+  overflow: hidden;
+  flex: 0 1 auto;
   font-size: 9px;
   font-weight: 700;
+  text-overflow: ellipsis;
   text-transform: uppercase;
+  white-space: nowrap;
 }
 
-.student-main .comment-status {
+.comment-status {
   border-radius: 999px;
   padding: 2px 5px;
   text-transform: none;
+}
+
+.student-main .teacher-assignment {
+  max-width: 112px;
+  overflow: hidden;
+  border: 1px solid #b2ddff;
+  border-radius: 3px;
+  background: #eff8ff;
+  color: #175cd3;
+  padding: 1px 4px;
+  text-overflow: ellipsis;
+  text-transform: none;
+  white-space: nowrap;
 }
 
 .comment-needed {
@@ -2838,6 +3489,31 @@ const selectNextDay = () => {
   color: #b42318;
 }
 
+.student-behavior {
+  flex: 0 0 76px;
+  align-self: stretch;
+  min-width: 0;
+  border-left: 1px solid rgba(152, 162, 179, 0.45);
+  background: rgba(255, 255, 255, 0.42);
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: center;
+  overflow: hidden;
+}
+
+.student-behavior .comment-status {
+  margin: 2px 4px 0;
+  overflow: hidden;
+  padding: 1px 4px;
+  font-size: 8px;
+  font-weight: 700;
+  line-height: 13px;
+  text-align: center;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .attendance-button {
   flex: 0 0 auto;
   min-width: 58px;
@@ -2851,6 +3527,15 @@ const selectNextDay = () => {
   font-weight: 700;
   padding: 0 6px;
   white-space: nowrap;
+}
+
+.student-behavior .attendance-button {
+  width: 100%;
+  min-width: 0;
+  height: 24px;
+  border-left: 0;
+  background: transparent;
+  font-size: 9px;
 }
 
 .attendance-button:hover,

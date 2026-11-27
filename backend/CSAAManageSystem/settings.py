@@ -107,6 +107,16 @@ STATIC_URL = 'static/'
 # 主键自增
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 
+# Local development prints recovery emails to the server console. Production
+# must provide an SMTP/SES backend through environment variables.
+EMAIL_BACKEND = os.environ.get(
+    'CSAA_EMAIL_BACKEND',
+    'django.core.mail.backends.console.EmailBackend',
+)
+DEFAULT_FROM_EMAIL = os.environ.get('CSAA_DEFAULT_FROM_EMAIL', 'no-reply@csaa.local')
+PASSWORD_RESET_TIMEOUT_MINUTES = int(os.environ.get('CSAA_PASSWORD_RESET_TIMEOUT_MINUTES', '15'))
+PASSWORD_RESET_ENABLED = os.environ.get('CSAA_PASSWORD_RESET_ENABLED', '0') == '1'
+
 
 '''
 Django的跨域问题指的是在使用Django框架进行开发时，由于浏览器的同源策略限制，导致前端页面无法直接访问不同域名、不同端口或不同协议的接口。

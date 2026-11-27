@@ -80,7 +80,7 @@
                       <div class="class-card-head">
                         <div>
                           <strong>{{ row.lesson.class_name || 'Untitled class' }}</strong>
-                          <span>{{ row.lesson.time || group.time }} - {{ row.activeCount }}/{{ row.capacity }}</span>
+                          <span>{{ normalizeTime(row.lesson.time) }} - {{ row.activeCount }}/{{ row.capacity }}</span>
                         </div>
                       </div>
 
@@ -119,7 +119,7 @@
                               {{ student.absentMarked ? 'Present' : 'Absent' }}
                             </a-button>
                             <a-button v-if="!row.lesson.virtual_trial" size="small" @click="openComment(student, row.lesson)">Comment</a-button>
-                            <a-button v-if="!row.lesson.virtual_trial" size="small" @click="openNote(student, row.lesson)">Note</a-button>
+                            <a-button v-if="canManageNotes && !row.lesson.virtual_trial" size="small" @click="openNote(student, row.lesson)">Note</a-button>
                             <a-button size="small" @click="openStudent(student)">Profile</a-button>
                           </div>
                         </div>
@@ -140,7 +140,7 @@
             <section class="lesson-header" :style="getRoomColorStyle(selectedLesson.room_id)">
               <div>
                 <h2>{{ selectedLesson.class_name || 'Untitled class' }}</h2>
-                <p>{{ selectedLesson.room_name || 'No room' }} · {{ selectedLesson.time || '-' }}</p>
+                <p>{{ selectedLesson.room_name || 'No room' }} · {{ normalizeTime(selectedLesson.time) }}</p>
               </div>
               <div class="capacity-pill">
                 {{ selectedLessonRow?.activeCount || 0 }}/{{ selectedLessonRow?.capacity || getLessonCapacity(selectedLesson) }}
@@ -186,7 +186,7 @@
                     {{ student.absentMarked ? 'Mark present' : 'Absent' }}
                   </a-button>
                   <a-button v-if="!selectedLesson.virtual_trial" size="large" @click="openComment(student)">Comment</a-button>
-                  <a-button v-if="!selectedLesson.virtual_trial" size="large" @click="openNote(student)">Note</a-button>
+                  <a-button v-if="canManageNotes && !selectedLesson.virtual_trial" size="large" @click="openNote(student)">Note</a-button>
                   <a-button size="large" @click="openStudent(student)">Profile</a-button>
                 </div>
               </article>
@@ -199,6 +199,7 @@
     </a-spin>
 
     <a-modal
+      v-if="canManageNotes"
       v-model:visible="noteModal.visible"
       title="Student note"
       :confirm-loading="noteModal.saving"
@@ -231,9 +232,10 @@ import { listApi as listTimeApi } from '/@/api/admin/time';
 import { listApi as listNoteApi, saveApi as saveNoteApi } from '/@/api/admin/student-lesson-note';
 import { markAbsentApi } from '/@/api/admin/student-attendance';
 import { createCommentApi } from '/@/api/admin/student';
-import { ADMIN_USER_ID } from '/@/store/constants';
+import { ADMIN_USER_ID, ADMIN_USER_ROLE } from '/@/store/constants';
 import { compareRoomNames } from '/@/utils/room-order';
 import { subscribeToScheduleDataChanges } from '/@/utils/schedule-sync';
+import { normalizedTimeRange } from '/@/utils/time-slots';
 
 interface ScheduleStudent {
   order_id?: number;
@@ -367,6 +369,7 @@ const activeRoomKey = ref('');
 const roomPager = ref<HTMLElement | null>(null);
 const studentNotes = ref<Record<string, string>>({});
 const showEmptyClasses = ref(true);
+const canManageNotes = computed(() => localStorage.getItem(ADMIN_USER_ROLE) !== '2');
 
 const noteModal = reactive({
   visible: false,
@@ -409,7 +412,8 @@ const lessonRows = computed<ClassroomLessonRow[]>(() =>
     })
 );
 
-const normalizeTime = (value?: string) => String(value || '').trim() || 'Time TBD';
+const normalizeTime = (value?: string) =>
+  normalizedTimeRange(String(value || '').trim()) || 'Time TBD';
 
 const timeSortValue = (value?: string) => {
   const match = normalizeTime(value).match(/^(\d{1,2})(?::(\d{2}))?/);

@@ -31,14 +31,23 @@ urlpatterns = [
     path('admin/permanentCourseChange/create', views.admin.permanent_course_change.create),
     path('admin/permanentCourseChange/revert', views.admin.permanent_course_change.revert),
     path('admin/trialBooking/templates', views.admin.trial_booking.templates),
+    path('admin/trialBooking/teachers', views.admin.trial_booking.teachers),
     path('admin/trialBooking/options', views.admin.trial_booking.options),
     path('admin/trialBooking/list', views.admin.trial_booking.list_api),
+    path('admin/trialBooking/report', views.admin.trial_booking.report),
     path('admin/trialBooking/create', views.admin.trial_booking.create),
+    path('admin/trialBooking/reschedule', views.admin.trial_booking.reschedule),
+    path('admin/trialBooking/teacher', views.admin.trial_booking.update_teacher),
+    path('admin/trialBooking/outcome', views.admin.trial_booking.record_outcome),
     path('admin/trialBooking/cancel', views.admin.trial_booking.cancel),
     path('admin/systemSetting/staffAnnouncement', views.admin.system_setting.staff_announcement),
     path('admin/systemSetting/staffAnnouncement/save', views.admin.system_setting.save_staff_announcement),
     path('admin/systemSetting/teacherAssignments', views.admin.system_setting.teacher_assignments),
     path('admin/systemSetting/teacherAssignments/save', views.admin.system_setting.save_teacher_assignments),
+    path('admin/room3Assignment/sections', views.admin.room3_assignment.sections),
+    path('admin/room3Assignment/assignStudent', views.admin.room3_assignment.assign_student),
+    path('admin/room3Assignment/assignTemporaryStudent', views.admin.room3_assignment.assign_temporary_student),
+    path('admin/room3Assignment/changeSectionTeacher', views.admin.room3_assignment.change_section_teacher),
     path('admin/lesson/create', views.admin.lesson.create),  # 新建课程
     path('admin/lesson/update', views.admin.lesson.update),  # 更新课程
     path('admin/lesson/delete', views.admin.lesson.delete),  # 删除课程
@@ -89,17 +98,29 @@ urlpatterns = [
     path('admin/user/create', views.admin.user.create),  # 创建用户
     path('admin/user/update', views.admin.user.update),  # 修改用户
     path('admin/user/updatePwd', views.admin.user.updatePwd),  # 修改密码
+    path('admin/user/changeOwnPassword', views.admin.user.change_own_password),
+    path('admin/user/requestPasswordReset', views.admin.user.request_password_reset),
+    path('admin/user/resetPassword', views.admin.user.reset_password),
+    path('admin/user/resetParentPassword', views.admin.user.reset_parent_password),
+    path('admin/user/resetParentPasswords', views.admin.user.reset_parent_passwords),
     path('admin/user/delete', views.admin.user.delete),  # 删除用户
     path('admin/user/info', views.admin.user.info),  # 用户信息
     path('admin/adminLogin', views.admin.user.admin_login),  # 管理员登录
     path('admin/student/list', views.admin.student.list_api),  # 学生列表
     path('admin/student/creationLog', views.admin.student.creation_log),
+    path('admin/student/expiryReport', views.admin.student.expiry_report),
+    path('admin/student/teacherRenewalReport', views.admin.student.teacher_renewal_report),
+    path('admin/student/renewalPlan', views.admin.student.save_renewal_plan),
     path('admin/student/detail', views.admin.student.detail),
     path('admin/student/comment/create', views.admin.student.create_comment),
+    path('admin/student/comment/list', views.admin.student.comment_list),
     path('admin/student/comment/import', views.admin.student.import_comments),
     path('admin/student/availableSlots', views.admin.student.available_slots),
     path('admin/student/quickCreate', views.admin.student.quick_create),
     path('admin/student/addCourse', views.admin.student.add_course),
+    path('admin/student/endCourse', views.admin.student.end_course),
+    path('admin/student/freezeCourse', views.admin.student.freeze_course),
+    path('admin/student/resumeCourse', views.admin.student.resume_course),
     path('admin/student/create', views.admin.student.create),  # 创建学生
     path('admin/student/update', views.admin.student.update),  # 修改学生
     path('admin/student/delete', views.admin.student.delete),  # 删除学生
@@ -162,6 +183,9 @@ urlpatterns = [
     path('index/courseAdjustment/list', views.index.course_adjustment.list_api),
     path('index/courseAdjustment/createCancel', views.index.course_adjustment.create_cancel_request),
     path('index/trial/create', views.index.trial.create),
+    path('index/trial/templates', views.index.trial.templates),
+    path('index/trial/options', views.index.trial.options),
+    path('index/trial/createPackage', views.index.trial.create_package),
     path('index/classPass/list', views.index.class_pass.pass_list),
     path('index/classPass/booking/list', views.index.class_pass.booking_list),
     path('index/classPass/booking/create', views.index.class_pass.booking_create),

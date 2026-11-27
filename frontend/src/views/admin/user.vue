@@ -6,6 +6,7 @@
         <a-space>
           <a-button type="primary" @click="handleAdd">New</a-button>
           <a-button danger @click="handleBatchDelete">Mass Delete</a-button>
+          <a-button @click="openBulkPasswordReset">Reset selected parents</a-button>
           <a-input-search addon-before="User" placeholder="ID, username, nickname, phone or email" enter-button @search="onSearch" @change="onSearchChange" />
         </a-space>
       </div>
@@ -43,6 +44,10 @@
           <template v-if="column.key === 'operation'">
             <span>
               <a @click="handleEdit(record)">Edit</a>
+              <template v-if="record.role === '1'">
+                <a-divider type="vertical" />
+                <a @click="openPasswordReset(record)">Reset password</a>
+              </template>
               <a-divider type="vertical" />
               <a-popconfirm title="Sure to delete?" ok-text="Yes" cancel-text="No" @confirm="confirmDelete(record)">
                 <a href="#" style="color: red;">Delete</a>
@@ -123,13 +128,52 @@
           </a-form>
         </div>
       </a-modal>
+
+      <a-modal
+        :visible="passwordReset.visible"
+        :title="passwordReset.bulk ? 'Reset selected parent passwords' : 'Reset parent password'"
+        ok-text="Reset password"
+        cancel-text="Cancel"
+        :confirm-loading="passwordReset.loading"
+        @cancel="closePasswordReset"
+        @ok="submitPasswordReset"
+      >
+        <a-descriptions v-if="!passwordReset.bulk" :column="1" bordered size="small" class="password-summary">
+          <a-descriptions-item label="Username">{{ passwordReset.username }}</a-descriptions-item>
+          <a-descriptions-item label="Bound children">
+            {{ passwordReset.children.length ? passwordReset.children.join(', ') : 'No children linked' }}
+          </a-descriptions-item>
+        </a-descriptions>
+        <a-alert
+          v-else
+          type="warning"
+          show-icon
+          :message="`${passwordReset.selectedUsers.length} parent accounts will receive the same temporary password.`"
+          :description="passwordReset.selectedUsers.join(', ')"
+          class="password-alert"
+        />
+        <a-alert
+          type="info"
+          show-icon
+          message="Only the password and existing login session will change. Children, courses and orders stay linked."
+          class="password-alert"
+        />
+        <a-form layout="vertical">
+          <a-form-item label="New password" required>
+            <a-input-password v-model:value="passwordReset.newPassword" placeholder="At least 4 characters" />
+          </a-form-item>
+          <a-form-item label="Confirm password" required>
+            <a-input-password v-model:value="passwordReset.confirmPassword" placeholder="Enter the new password again" />
+          </a-form-item>
+        </a-form>
+      </a-modal>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
   import { FormInstance, message } from 'ant-design-vue';
-  import { createApi, listApi, updateApi, deleteApi } from '/@/api/admin/user';
+  import { createApi, listApi, updateApi, deleteApi, resetParentPasswordApi, resetParentPasswordsApi } from '/@/api/admin/user';
   import {getFormatTime} from "/@/utils";
 
 
@@ -202,7 +246,7 @@
       key: 'operation',
       align: 'center',
       fixed: 'right',
-      width: 140,
+      width: 260,
     },
   ]);
 
@@ -224,6 +268,7 @@
     currentAdminUserName: '',
     keyword: '',
     selectedRowKeys: [] as any[],
+    selectedRows: [] as any[],
     pageSize: 10,
     page: 1,
   });
@@ -268,6 +313,19 @@
 
   const myform = ref<FormInstance>();
 
+  const passwordReset = reactive({
+    visible: false,
+    loading: false,
+    userId: undefined as number | undefined,
+    username: '',
+    children: [] as string[],
+    newPassword: '',
+    confirmPassword: '',
+    bulk: false,
+    selectedIds: [] as number[],
+    selectedUsers: [] as string[],
+  });
+
   onMounted(() => {
     getUserList();
   });
@@ -304,6 +362,7 @@
     onChange: (selectedRowKeys: (string | number)[], selectedRows: DataItem[]) => {
       console.log(`selectedRowKeys: ${selectedRowKeys}`, 'selectedRows: ', selectedRows);
       data.selectedRowKeys = selectedRowKeys;
+      data.selectedRows = selectedRows;
     },
   });
 
@@ -342,6 +401,75 @@
       })
       .catch((err) => {
         message.warn(err.msg || "操作失败")
+      });
+  };
+
+  const openPasswordReset = (record: any) => {
+    passwordReset.visible = true;
+    passwordReset.userId = record.id;
+    passwordReset.username = record.username || '';
+    passwordReset.children = Array.isArray(record.linked_children) ? record.linked_children : [];
+    passwordReset.newPassword = '';
+    passwordReset.confirmPassword = '';
+    passwordReset.bulk = false;
+    passwordReset.selectedIds = [];
+    passwordReset.selectedUsers = [];
+  };
+
+  const openBulkPasswordReset = () => {
+    if (!data.selectedRows.length) {
+      message.warn('Select at least one parent account');
+      return;
+    }
+    const nonParents = data.selectedRows.filter((record: any) => record.role !== '1');
+    if (nonParents.length) {
+      message.warn('Please select Parent accounts only');
+      return;
+    }
+    passwordReset.visible = true;
+    passwordReset.bulk = true;
+    passwordReset.selectedIds = data.selectedRows.map((record: any) => record.id);
+    passwordReset.selectedUsers = data.selectedRows.map((record: any) => record.username);
+    passwordReset.newPassword = '';
+    passwordReset.confirmPassword = '';
+  };
+
+  const closePasswordReset = () => {
+    if (!passwordReset.loading) {
+      passwordReset.visible = false;
+    }
+  };
+
+  const submitPasswordReset = () => {
+    if (passwordReset.newPassword.length < 4) {
+      message.warn('Password must be at least 4 characters');
+      return;
+    }
+    if (passwordReset.newPassword !== passwordReset.confirmPassword) {
+      message.warn('Passwords do not match');
+      return;
+    }
+    passwordReset.loading = true;
+    const request = passwordReset.bulk ? resetParentPasswordsApi : resetParentPasswordApi;
+    request({
+      user_id: passwordReset.userId,
+      user_ids: passwordReset.selectedIds,
+      new_password: passwordReset.newPassword,
+      confirm_password: passwordReset.confirmPassword,
+    })
+      .then(() => {
+        message.success(passwordReset.bulk
+          ? `Password reset for ${passwordReset.selectedIds.length} parents`
+          : `Password reset for ${passwordReset.username}`);
+        passwordReset.visible = false;
+        if (passwordReset.bulk) {
+          data.selectedRowKeys = [];
+          data.selectedRows = [];
+        }
+      })
+      .catch((err) => message.warn(err.msg || 'Password reset failed'))
+      .finally(() => {
+        passwordReset.loading = false;
       });
   };
 
@@ -459,5 +587,10 @@
     margin-left: 10px;
     color: #6b7280;
     font-size: 12px;
+  }
+
+  .password-summary,
+  .password-alert {
+    margin-bottom: 16px;
   }
 </style>

@@ -40,6 +40,21 @@ class User(models.Model):
     class Meta:
         db_table = "b_user"
 
+
+class PasswordResetToken(models.Model):
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='password_reset_tokens')
+    token_hash = models.CharField(max_length=64, unique=True)
+    expires_at = models.DateTimeField(db_index=True)
+    used_at = models.DateTimeField(blank=True, null=True)
+    request_ip = models.CharField(max_length=45, blank=True, default='')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = 'b_password_reset_token'
+        indexes = [
+            models.Index(fields=['user', 'created_at'], name='b_pwd_reset_user_created_idx'),
+        ]
+
 class Child(models.Model):
     id = models.BigAutoField(primary_key=True)
     parent = models.ForeignKey(User, on_delete=models.CASCADE, blank=True, null=True,
@@ -144,6 +159,7 @@ class Thing(models.Model):
     time = models.ForeignKey(Time, on_delete=models.CASCADE, blank=True, null=True,
                                        related_name='classification_time')  # time like 9:00-11:00
     repertory = models.CharField(max_length=50, blank=True, null=True)  # student number of the class
+    teacher_name = models.CharField(max_length=80, blank=True, default='')
 
     status = models.CharField(max_length=1, choices=STATUS_CHOICES, default='0')
     create_time = models.DateTimeField(auto_now_add=True, null=True)
@@ -156,6 +172,37 @@ class Thing(models.Model):
 
     class Meta:
         db_table = "b_thing"
+
+
+class RoomMigration(models.Model):
+    reference = models.CharField(max_length=100, unique=True)
+    source_room = models.ForeignKey(
+        Tag,
+        on_delete=models.PROTECT,
+        related_name='outgoing_room_migrations',
+    )
+    target_room = models.ForeignKey(
+        Tag,
+        on_delete=models.PROTECT,
+        related_name='incoming_room_migrations',
+    )
+    effective_date = models.DateField()
+    teacher_name = models.CharField(max_length=80, blank=True, default='')
+    note = models.CharField(max_length=500, blank=True, default='')
+    affected_things = models.ManyToManyField(Thing, related_name='room_migrations')
+    snapshot = models.JSONField(blank=True, default=dict)
+    is_active = models.BooleanField(default=True)
+    created_time = models.DateTimeField(auto_now_add=True)
+    updated_time = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'b_room_migration'
+        indexes = [
+            models.Index(
+                fields=['effective_date', 'is_active'],
+                name='b_room_migration_date_idx',
+            ),
+        ]
 
 
 # 评论信息表
@@ -237,6 +284,91 @@ class Order(models.Model):
 
     class Meta:
         db_table = "b_order"
+
+
+class EnrollmentTeacherAssignment(models.Model):
+    id = models.BigAutoField(primary_key=True)
+    order = models.ForeignKey(
+        Order,
+        on_delete=models.CASCADE,
+        related_name='teacher_assignments',
+    )
+    teacher_name = models.CharField(max_length=80)
+    section_label = models.CharField(max_length=40, blank=True, default='')
+    effective_from = models.DateField()
+    effective_to = models.DateField(blank=True, null=True)
+    source_note = models.CharField(max_length=500, blank=True, default='')
+    updated_by = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        blank=True,
+        null=True,
+        related_name='updated_enrollment_teacher_assignments',
+    )
+    created_time = models.DateTimeField(auto_now_add=True)
+    updated_time = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'b_enrollment_teacher_assignment'
+        constraints = [
+            models.UniqueConstraint(
+                fields=['order', 'effective_from'],
+                name='unique_order_teacher_effective_from',
+            ),
+        ]
+        indexes = [
+            models.Index(
+                fields=['order', 'effective_from', 'effective_to'],
+                name='b_enroll_teacher_date_idx',
+            ),
+            models.Index(
+                fields=['teacher_name', 'effective_from'],
+                name='b_enroll_teacher_name_idx',
+            ),
+        ]
+
+
+class RoomSectionTeacherAssignment(models.Model):
+    room = models.ForeignKey(
+        Tag,
+        on_delete=models.CASCADE,
+        related_name='section_teacher_assignments',
+    )
+    day = models.CharField(max_length=3)
+    time = models.ForeignKey(
+        Time,
+        on_delete=models.CASCADE,
+        related_name='room_section_teacher_assignments',
+    )
+    section_label = models.CharField(max_length=40)
+    teacher_name = models.CharField(max_length=80)
+    effective_from = models.DateField()
+    effective_to = models.DateField(blank=True, null=True)
+    note = models.CharField(max_length=500, blank=True, default='')
+    updated_by = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        blank=True,
+        null=True,
+        related_name='updated_room_section_teacher_assignments',
+    )
+    created_time = models.DateTimeField(auto_now_add=True)
+    updated_time = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'b_room_section_teacher_assignment'
+        constraints = [
+            models.UniqueConstraint(
+                fields=['room', 'day', 'time', 'section_label', 'effective_from'],
+                name='unique_room_section_teacher_effective_from',
+            ),
+        ]
+        indexes = [
+            models.Index(
+                fields=['room', 'day', 'time', 'section_label', 'effective_from', 'effective_to'],
+                name='b_room_section_tchr_date_idx',
+            ),
+        ]
 
 
 class Lesson(models.Model):
@@ -575,6 +707,8 @@ class DailyStudentAdjustment(models.Model):
     )
     lesson_count_delta = models.IntegerField(default=0)
     reason = models.CharField(max_length=300, blank=True, default='')
+    room_section_label = models.CharField(max_length=40, blank=True, default='')
+    room_section_teacher = models.CharField(max_length=80, blank=True, default='')
     status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='active')
     created_by = models.ForeignKey(
         User,
@@ -646,6 +780,88 @@ class PermanentCourseChange(models.Model):
         indexes = [
             models.Index(fields=['student', 'status'], name='b_perm_chg_student_status_idx'),
             models.Index(fields=['effective_date', 'status'], name='b_perm_chg_date_status_idx'),
+        ]
+
+
+class CourseFreeze(models.Model):
+    STATUS_CHOICES = (
+        ('active', 'Active'),
+        ('reverted', 'Reverted'),
+    )
+
+    id = models.BigAutoField(primary_key=True)
+    student = models.ForeignKey(Child, on_delete=models.CASCADE, related_name='course_freezes')
+    order = models.ForeignKey(Order, on_delete=models.CASCADE, related_name='course_freezes')
+    start_date = models.DateField()
+    resume_date = models.DateField()
+    reason = models.CharField(max_length=500, blank=True, default='')
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='active')
+    created_by = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        blank=True,
+        null=True,
+        related_name='created_course_freezes',
+    )
+    reverted_by = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        blank=True,
+        null=True,
+        related_name='reverted_course_freezes',
+    )
+    created_time = models.DateTimeField(auto_now_add=True)
+    updated_time = models.DateTimeField(auto_now=True)
+    reverted_time = models.DateTimeField(blank=True, null=True)
+
+    class Meta:
+        db_table = 'b_course_freeze'
+        indexes = [
+            models.Index(fields=['order', 'status'], name='b_course_fr_order_status_idx'),
+            models.Index(fields=['student', 'status'], name='b_course_fr_student_status_idx'),
+            models.Index(fields=['start_date', 'resume_date'], name='b_course_fr_date_range_idx'),
+        ]
+
+
+class EnrollmentRenewalPlan(models.Model):
+    STATUS_CHOICES = (
+        ('same_course_same_teacher', 'Same course and teacher'),
+        ('upgrade_same_teacher', 'Upgrade with same teacher'),
+        ('renew_different', 'Different class or teacher'),
+        ('follow_up', 'Follow up later'),
+        ('not_renewing', 'Not renewing'),
+    )
+
+    id = models.BigAutoField(primary_key=True)
+    student = models.ForeignKey(Child, on_delete=models.CASCADE, related_name='renewal_plans')
+    order = models.OneToOneField(Order, on_delete=models.CASCADE, related_name='renewal_plan')
+    status = models.CharField(max_length=40, choices=STATUS_CHOICES)
+    planned_term = models.ForeignKey(
+        Term,
+        on_delete=models.SET_NULL,
+        blank=True,
+        null=True,
+        related_name='renewal_plans',
+    )
+    planned_course = models.CharField(max_length=100, blank=True, default='')
+    planned_teacher = models.CharField(max_length=80, blank=True, default='')
+    follow_up_date = models.DateField(blank=True, null=True)
+    note = models.CharField(max_length=500, blank=True, default='')
+    updated_by = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        blank=True,
+        null=True,
+        related_name='updated_renewal_plans',
+    )
+    created_time = models.DateTimeField(auto_now_add=True)
+    updated_time = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'b_enrollment_renewal_plan'
+        indexes = [
+            models.Index(fields=['student', 'status'], name='b_renew_student_status_idx'),
+            models.Index(fields=['follow_up_date'], name='b_renew_plan_follow_up_idx'),
         ]
 
 
@@ -730,6 +946,13 @@ class TrialRequest(models.Model):
 
 
 class AdminTrialSession(models.Model):
+    OUTCOME_CHOICES = (
+        ('pending', 'Pending outcome'),
+        ('converted', 'Converted'),
+        ('not_converted', 'Not converted'),
+        ('follow_up', 'Follow-up'),
+    )
+
     package_key = models.UUIDField(default=uuid.uuid4, editable=False, db_index=True)
     session_index = models.PositiveSmallIntegerField()
     student = models.ForeignKey(Child, on_delete=models.CASCADE, related_name='admin_trial_sessions')
@@ -750,6 +973,7 @@ class AdminTrialSession(models.Model):
     course_name = models.CharField(max_length=100, blank=True, default='')
     booking_mode = models.CharField(max_length=20, default='existing')
     teacher_confirmation_required = models.BooleanField(default=False)
+    teacher_name = models.CharField(max_length=100, blank=True, default='')
     session_date = models.DateField(db_index=True)
     starts_at = models.TimeField()
     ends_at = models.TimeField()
@@ -757,6 +981,36 @@ class AdminTrialSession(models.Model):
     note = models.CharField(max_length=500, blank=True, default='')
     created_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, related_name='created_trial_sessions')
     created_time = models.DateTimeField(auto_now_add=True)
+    converted_order = models.ForeignKey(
+        Order,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='converted_trial_sessions',
+    )
+    converted_time = models.DateTimeField(null=True, blank=True)
+    conversion_recorded_by = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='recorded_trial_conversions',
+    )
+    outcome_status = models.CharField(
+        max_length=20,
+        choices=OUTCOME_CHOICES,
+        default='pending',
+        db_index=True,
+    )
+    outcome_note = models.CharField(max_length=500, blank=True, default='')
+    outcome_recorded_by = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='recorded_trial_outcomes',
+    )
+    outcome_time = models.DateTimeField(null=True, blank=True)
     canceled_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='canceled_trial_sessions')
     canceled_time = models.DateTimeField(null=True, blank=True)
 

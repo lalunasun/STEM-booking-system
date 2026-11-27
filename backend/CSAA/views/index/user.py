@@ -120,15 +120,10 @@ def update(request):
 @api_view(['POST'])
 @authentication_classes([TokenAuthtication])
 def updatePwd(request):
-    try:
-        pk = request.GET.get('id', -1)
-        user = User.objects.get(pk=pk)
-    except User.DoesNotExist:
-        return APIResponse(code=1, msg='用户不存在')
-
-    # print(user.role)
-    if user.role != '2':
-        return APIResponse(code=1, msg='修改密码输入参数非法')
+    token = request.META.get('HTTP_TOKEN', '')
+    user = User.objects.filter(token=token, role='1', status='0').first()
+    if user is None:
+        return APIResponse(code=1, msg='Only parent accounts can change their password here')
 
     # 获取输入数据
     password = request.data.get('password', None)
@@ -142,6 +137,10 @@ def updatePwd(request):
         return APIResponse(code=1, msg='原密码不正确')
     if newPassword1 != newPassword2:
         return APIResponse(code=1, msg='两次密码不一致')
+    if len(newPassword1) < 4:
+        return APIResponse(code=1, msg='新密码至少需要4位')
+    if password == newPassword1:
+        return APIResponse(code=1, msg='新密码不能与当前密码相同')
     # 存入数据库
     data = request.data.copy()
     data.update({'password': utils.md5value(newPassword1)})

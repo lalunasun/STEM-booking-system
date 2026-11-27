@@ -81,6 +81,10 @@ const handleUpdatePwd = () => {
     message.warn('密码不一致')
     return
   }
+  if (newPassword1.value.length < 4) {
+    message.warn('新密码至少需要4位')
+    return
+  }
 
   let userId = userStore.user_id
   updateUserPwdApi({

@@ -1,5 +1,6 @@
 from django.utils.dateparse import parse_date
 from rest_framework.decorators import api_view, authentication_classes
+from rest_framework.exceptions import PermissionDenied
 
 from CSAA.auth.authentication import AdminOrTeacherTokenAuthtication
 from CSAA.handler import APIResponse
@@ -23,6 +24,9 @@ def list_or_save(request):
             msg='Query successful',
             data=StudentLessonNoteSerializer(notes, many=True).data,
         )
+
+    if getattr(request.user, 'role', None) != '0':
+        raise PermissionDenied('Only administrators can save student notes.')
 
     lesson_date = parse_date(str(request.data.get('lesson_date', '')))
     student_id = request.data.get('student_id')

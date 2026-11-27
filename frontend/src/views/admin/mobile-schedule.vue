@@ -120,6 +120,7 @@ import { listApi as listLessonsApi } from '/@/api/admin/lesson';
 import { listApi as listNotesApi } from '/@/api/admin/student-lesson-note';
 import { listApi as listRoomsApi } from '/@/api/admin/tag';
 import { compareRoomNames } from '/@/utils/room-order';
+import { normalizedTimeRange } from '/@/utils/time-slots';
 
 interface ScheduleStudent {
   order_id?: number;
@@ -387,7 +388,8 @@ const syncActiveRoom = () => {
 };
 
 const lessonKey = (lesson: LessonItem) => String(lesson.lesson_id || lesson.id);
-const normalizeTime = (value?: string) => String(value || '').trim() || 'Time TBD';
+const normalizeTime = (value?: string) =>
+  normalizedTimeRange(String(value || '').trim()) || 'Time TBD';
 const timeSortValue = (value?: string) => {
   const match = normalizeTime(value).match(/^(\d{1,2})(?::(\d{2}))?/);
   if (!match) return Number.MAX_SAFE_INTEGER;

@@ -4,12 +4,13 @@ from datetime import timedelta
 from django.db.models import Q
 from django.utils.dateparse import parse_date
 from django.utils import timezone
-from rest_framework.decorators import api_view
+from rest_framework.decorators import api_view, authentication_classes
 
+from CSAA.auth.authentication import AdminTokenAuthtication
 from CSAA.course_conflicts import student_slot_conflict_on_date
 from CSAA.handler import APIResponse
 from CSAA.models import CourseAdjustment, Lesson, Order, Thing, User
-from CSAA.room_permissions import room_day_allowed
+from CSAA.room_permissions import course_allowed
 from CSAA.serializers import CourseAdjustmentSerializer
 
 
@@ -25,6 +26,7 @@ DAY_INDEX = {
 
 
 @api_view(['GET'])
+@authentication_classes([AdminTokenAuthtication])
 def list_api(request):
     keyword = request.GET.get('keyword', '')
     status = request.GET.get('status', '')
@@ -199,7 +201,9 @@ def _recommend_makeup_options(adjustment, limit=2):
     seen_options = set()
     for term_range in term_ranges:
         for thing in candidates:
-            if not room_day_allowed(thing.tag_id, term_range['term_id'], thing.day):
+            if not course_allowed(
+                thing.tag_id, term_range['term_id'], thing.title, thing.day,
+            ):
                 continue
             for class_date in _class_dates(
                 thing.day,
@@ -247,6 +251,7 @@ def _find_saved_recommendation(adjustment, class_id, class_date):
 
 
 @api_view(['POST'])
+@authentication_classes([AdminTokenAuthtication])
 def review_api(request):
     adjustment_id = request.data.get('id') or request.GET.get('id')
     action = request.data.get('action') or request.GET.get('action')
@@ -325,6 +330,7 @@ def review_api(request):
 
 
 @api_view(['GET'])
+@authentication_classes([AdminTokenAuthtication])
 def recommendation_options_api(request):
     adjustment_id = request.GET.get('id')
     try:
@@ -341,6 +347,7 @@ def recommendation_options_api(request):
 
 
 @api_view(['POST'])
+@authentication_classes([AdminTokenAuthtication])
 def add_extra_recommendation_api(request):
     adjustment_id = request.data.get('id') or request.GET.get('id')
     class_id = request.data.get('class_id') or request.GET.get('class_id')
@@ -375,6 +382,7 @@ def add_extra_recommendation_api(request):
 
 
 @api_view(['POST'])
+@authentication_classes([AdminTokenAuthtication])
 def confirm_makeup_schedule_api(request):
     adjustment_id = request.data.get('id') or request.GET.get('id')
     class_id = request.data.get('class_id') or request.GET.get('class_id')

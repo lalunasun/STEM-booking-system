@@ -3,9 +3,11 @@
     <div v-if="!route.query.id" class="page-view">
       <div class="table-operations">
         <a-space>
-          <a-button v-if="canManageStudents" type="primary" @click="handleAdd">New</a-button>
-          <a-button v-if="canManageStudents" type="primary" @click="openQuickAdd">Quick Add Student</a-button>
+          <a-button v-if="canManageStudents" type="primary" title="Create a student and enroll them in their first course" @click="openQuickAdd">Quick add + course</a-button>
           <a-button v-if="canManageStudents" @click="openTrialBooking">New trial student</a-button>
+          <a-button v-if="canManageStudents" @click="openTrialReport">Trial report</a-button>
+          <a-button v-if="canManageStudents" @click="openExpiryReport">Expiry report</a-button>
+          <a-button v-if="canManageStudents" @click="openTeacherRenewalReport">Teacher report</a-button>
           <a-button v-if="canManageStudents" @click="openCreationLog">Add history</a-button>
           <a-button v-if="canManageStudents" @click="openImportComments">Import Comments</a-button>
           <a-button v-if="canManageStudents" danger @click="handleBatchDelete">Mass Delete</a-button>
@@ -74,6 +76,301 @@
         </template>
       </a-table>
     </div>
+
+    <a-modal
+      v-model:visible="trialReport.visible"
+      title="Trial conversion report"
+      width="1120px"
+      :footer="null"
+    >
+      <a-spin :spinning="trialReport.loading">
+        <div class="trial-report-summary">
+          <div><span>Trial students</span><strong>{{ trialReport.summary.total_students || 0 }}</strong></div>
+          <div><span>Converted</span><strong>{{ trialReport.summary.converted || 0 }}</strong></div>
+          <div><span>Not converted</span><strong>{{ trialReport.summary.not_converted || 0 }}</strong></div>
+          <div><span>Follow-up</span><strong>{{ trialReport.summary.follow_up || 0 }}</strong></div>
+          <div><span>Pending</span><strong>{{ trialReport.summary.pending || 0 }}</strong></div>
+          <div class="trial-rate"><span>Conversion rate</span><strong>{{ formatConversionRate(trialReport.summary.conversion_rate) }}</strong></div>
+        </div>
+        <div class="trial-rate-note">Converted ÷ (Converted + Not converted). Pending and Follow-up are excluded.</div>
+        <a-table
+          size="small"
+          row-key="package_key"
+          :columns="trialReportColumns"
+          :data-source="trialReport.rows"
+          :pagination="{ pageSize: 10, showSizeChanger: false }"
+          :scroll="{ x: 1040 }"
+        >
+          <template #bodyCell="{ record, column }">
+            <template v-if="column.key === 'student'">
+              <a @click="openTrialReportStudent(record)">{{ record.student_name }}</a>
+            </template>
+            <template v-if="column.key === 'sessions'">
+              <div v-for="session in record.sessions" :key="session.session_id" class="trial-report-session">
+                <span>{{ session.date }} · {{ session.course }} · {{ session.time }}</span>
+                <a-tag :color="session.teacher_name ? 'blue' : 'orange'">
+                  {{ session.teacher_name || 'Teacher not assigned' }}
+                </a-tag>
+              </div>
+            </template>
+            <template v-if="column.key === 'outcome'">
+              <a-tag v-if="record.status === 'canceled'">Canceled</a-tag>
+              <a-tag v-else :color="trialOutcomeColor(record.outcome_status)">{{ trialOutcomeLabel(record.outcome_status) }}</a-tag>
+            </template>
+          </template>
+        </a-table>
+      </a-spin>
+    </a-modal>
+
+    <a-modal
+      v-model:visible="expiryReport.visible"
+      title="Enrollment expiry report"
+      width="1180px"
+      :footer="null"
+    >
+      <a-spin :spinning="expiryReport.loading">
+        <div class="expiry-report-toolbar">
+          <div>
+            <span>Expiring within</span>
+            <a-select v-model:value="expiryReport.days" style="width: 150px" @change="loadExpiryReport">
+              <a-select-option :value="30">Next 30 days</a-select-option>
+              <a-select-option :value="60">Next 60 days</a-select-option>
+              <a-select-option :value="90">Next 90 days</a-select-option>
+            </a-select>
+          </div>
+          <div>
+            <span>Term</span>
+            <a-select v-model:value="expiryReport.termId" allow-clear placeholder="All active terms" style="width: 220px">
+              <a-select-option v-for="term in expiryReport.terms" :key="term.term_id" :value="term.term_id">
+                {{ term.term_title }}
+              </a-select-option>
+            </a-select>
+          </div>
+          <span class="expiry-report-date">As of {{ expiryReport.asOfDate || '-' }}</span>
+        </div>
+
+        <div class="expiry-report-summary">
+          <div><span>Active terms</span><strong>{{ expiryReport.summary.active_terms || 0 }}</strong></div>
+          <div><span>Expiring students</span><strong>{{ expiryReport.summary.expiring_students || 0 }}</strong></div>
+          <div><span>Expiring enrollments</span><strong>{{ expiryReport.summary.expiring_enrollments || 0 }}</strong></div>
+          <div><span>Nearest expiry</span><strong class="expiry-report-nearest">{{ expiryReport.summary.nearest_expiry_date || '-' }}</strong></div>
+        </div>
+
+        <h3 class="expiry-report-heading">Term overview</h3>
+        <a-table
+          size="small"
+          row-key="term_id"
+          :columns="expiryTermColumns"
+          :data-source="expiryReport.terms"
+          :pagination="false"
+          :scroll="{ x: 930 }"
+        />
+
+        <h3 class="expiry-report-heading">Students and courses</h3>
+        <a-table
+          size="small"
+          row-key="order_id"
+          :columns="expiryStudentColumns"
+          :data-source="filteredExpiryRows"
+          :pagination="{ pageSize: 10, showSizeChanger: false }"
+          :scroll="{ x: 1000 }"
+        >
+          <template #bodyCell="{ record, column }">
+            <template v-if="column.key === 'student'">
+              <a @click="openExpiryReportStudent(record)">{{ record.student_name }}</a>
+              <div v-if="record.parent_account" class="expiry-parent-account">@{{ record.parent_account }}</div>
+            </template>
+            <template v-if="column.key === 'schedule'">
+              {{ [record.day, record.time, record.room].filter(Boolean).join(' · ') || '-' }}
+            </template>
+            <template v-if="column.key === 'days_remaining'">
+              <a-tag :color="expiryDaysColor(record.days_remaining)">{{ record.days_remaining }} days</a-tag>
+            </template>
+          </template>
+        </a-table>
+      </a-spin>
+    </a-modal>
+
+    <a-modal
+      v-model:visible="teacherRenewalReport.visible"
+      title="Teacher enrollment report"
+      width="1320px"
+      :footer="null"
+    >
+      <a-spin :spinning="teacherRenewalReport.loading">
+        <div class="expiry-report-toolbar">
+          <div>
+            <span>Term</span>
+            <a-select v-model:value="teacherRenewalReport.termId" style="width: 230px" @change="loadTeacherRenewalReport">
+              <a-select-option v-for="term in teacherRenewalReport.terms" :key="term.term_id" :value="term.term_id">
+                {{ term.term_title }} · {{ term.enrollments }} enrollments
+              </a-select-option>
+            </a-select>
+          </div>
+          <div>
+            <span>Expiry window</span>
+            <a-select v-model:value="teacherRenewalReport.days" style="width: 170px" @change="loadTeacherRenewalReport">
+              <a-select-option :value="30">Past / next 30 days</a-select-option>
+              <a-select-option :value="60">Past / next 60 days</a-select-option>
+              <a-select-option :value="90">Past / next 90 days</a-select-option>
+              <a-select-option :value="180">Past / next 180 days</a-select-option>
+              <a-select-option :value="365">Past / next 365 days</a-select-option>
+            </a-select>
+          </div>
+          <span class="expiry-report-date">As of {{ teacherRenewalReport.asOfDate || '-' }}</span>
+        </div>
+
+        <a-alert
+          class="teacher-report-note"
+          type="info"
+          show-icon
+          message="Current teacher allocation"
+          description="Students are assigned from their current regular class room and weekday. Temporary reschedules do not change teacher ownership. A renewal is counted only after a later formal enrollment is saved in the system."
+        />
+
+        <div class="teacher-renewal-summary">
+          <div><span>Teachers</span><strong>{{ teacherRenewalReport.summary.teachers || 0 }}</strong></div>
+          <div><span>Class rows</span><strong>{{ teacherRenewalReport.summary.class_rows || 0 }}</strong></div>
+          <div><span>Enrollments</span><strong>{{ teacherRenewalReport.summary.enrollments || 0 }}</strong></div>
+          <div><span>Distinct students</span><strong>{{ teacherRenewalReport.summary.distinct_students || 0 }}</strong></div>
+          <div><span>Expiring students</span><strong>{{ teacherRenewalReport.summary.expiring_students || 0 }}</strong></div>
+          <div><span>Planned renewal</span><strong class="planned-number">{{ teacherRenewalReport.summary.planned_students || 0 }}</strong></div>
+          <div><span>Renewed</span><strong class="renewed-number">{{ teacherRenewalReport.summary.renewed_students || 0 }}</strong></div>
+          <div><span>Needs follow-up</span><strong class="follow-up-number">{{ teacherRenewalReport.summary.needs_follow_up_students || 0 }}</strong></div>
+        </div>
+
+        <h3 class="expiry-report-heading">Teacher overview</h3>
+        <a-table
+          size="small"
+          row-key="teacher_name"
+          :columns="teacherRenewalSummaryColumns"
+          :data-source="teacherRenewalReport.teachers"
+          :pagination="false"
+          :scroll="{ x: 1080 }"
+        />
+
+        <div class="teacher-renewal-detail-heading">
+          <h3 class="expiry-report-heading">Expiring students and renewal status</h3>
+          <a-space>
+            <a-select v-model:value="teacherRenewalReport.teacherFilter" allow-clear placeholder="All teachers" style="width: 170px">
+              <a-select-option v-for="teacher in teacherRenewalReport.teachers" :key="teacher.teacher_name" :value="teacher.teacher_name">
+                {{ teacher.teacher_name }}
+              </a-select-option>
+            </a-select>
+            <a-select v-model:value="teacherRenewalReport.statusFilter" allow-clear placeholder="All statuses" style="width: 180px">
+              <a-select-option value="renewed_same_course">Renewed · same course</a-select-option>
+              <a-select-option value="renewed_other_course">Renewed · other course</a-select-option>
+              <a-select-option value="pending">Pending expiry</a-select-option>
+              <a-select-option value="not_renewed">Expired · not renewed</a-select-option>
+            </a-select>
+          </a-space>
+        </div>
+        <a-table
+          size="small"
+          row-key="order_id"
+          :columns="teacherRenewalDetailColumns"
+          :data-source="filteredTeacherRenewalRows"
+          :pagination="{ pageSize: 10, showSizeChanger: false }"
+          :scroll="{ x: 1550 }"
+        >
+          <template #bodyCell="{ record, column }">
+            <template v-if="column.key === 'student'">
+              <a @click="openTeacherRenewalStudent(record)">{{ record.student_name }}</a>
+              <div v-if="record.parent_account" class="expiry-parent-account">@{{ record.parent_account }}</div>
+            </template>
+            <template v-if="column.key === 'schedule'">
+              {{ [record.day, record.time, record.room].filter(Boolean).join(' · ') || '-' }}
+            </template>
+            <template v-if="column.key === 'renewal_status'">
+              <a-tag :color="renewalStatusColor(record.renewal_status)">{{ renewalStatusLabel(record.renewal_status) }}</a-tag>
+            </template>
+            <template v-if="column.key === 'renewal_plan'">
+              <template v-if="record.renewal_plan">
+                <a-tag :color="renewalPlanColor(record.renewal_plan.status)">
+                  {{ renewalPlanLabel(record.renewal_plan.status) }}
+                </a-tag>
+                <div class="renewal-plan-detail">
+                  {{ [record.renewal_plan.planned_course, record.renewal_plan.planned_teacher, record.renewal_plan.planned_term].filter(Boolean).join(' · ') }}
+                </div>
+              </template>
+              <span v-else>-</span>
+            </template>
+            <template v-if="column.key === 'renewal'">
+              <span v-if="record.renewal_term">
+                {{ [record.renewal_term, record.renewal_course, record.renewal_start_date].filter(Boolean).join(' · ') }}
+              </span>
+              <span v-else>-</span>
+            </template>
+            <template v-if="column.key === 'operation'">
+              <span v-if="['renewed_same_course', 'renewed_other_course'].includes(record.renewal_status)">Completed</span>
+              <a v-else @click="openRenewalPlan(record)">{{ record.renewal_plan ? 'Edit plan' : 'Set plan' }}</a>
+            </template>
+          </template>
+        </a-table>
+      </a-spin>
+    </a-modal>
+
+    <a-modal
+      v-model:visible="renewalPlanEditor.visible"
+      :title="`Renewal plan · ${renewalPlanEditor.studentName}`"
+      ok-text="Save plan"
+      cancel-text="Cancel"
+      :confirm-loading="renewalPlanEditor.saving"
+      @ok="saveRenewalPlan"
+      @cancel="closeRenewalPlan"
+    >
+      <a-form :label-col="{ style: { width: '135px' } }">
+        <a-form-item label="Current enrollment">
+          <strong>{{ renewalPlanEditor.currentCourse }}</strong>
+          <div>{{ renewalPlanEditor.currentTeacher || 'Unassigned' }}</div>
+        </a-form-item>
+        <a-form-item label="Plan" required>
+          <a-select v-model:value="renewalPlanEditor.status">
+            <a-select-option value="same_course_same_teacher">Renew same course · same teacher</a-select-option>
+            <a-select-option value="upgrade_same_teacher">Upgrade course · same teacher</a-select-option>
+            <a-select-option value="renew_different">Different class or teacher</a-select-option>
+            <a-select-option value="follow_up">Follow up later</a-select-option>
+            <a-select-option value="not_renewing">Not renewing</a-select-option>
+          </a-select>
+        </a-form-item>
+        <template v-if="renewalPlanNeedsDestination">
+          <a-form-item label="Planned term">
+            <a-select v-model:value="renewalPlanEditor.plannedTermId" allow-clear placeholder="Optional">
+              <a-select-option v-for="term in renewalPlanEditor.terms" :key="term.id" :value="term.id">
+                {{ term.title }}
+              </a-select-option>
+            </a-select>
+          </a-form-item>
+          <a-form-item label="Planned course" :required="renewalPlanEditor.status === 'upgrade_same_teacher'">
+            <a-auto-complete
+              v-model:value="renewalPlanEditor.plannedCourse"
+              :options="renewalPlanEditor.courses"
+              placeholder="Course after renewal"
+              allow-clear
+            />
+          </a-form-item>
+          <a-form-item label="Planned teacher">
+            <a-auto-complete
+              v-model:value="renewalPlanEditor.plannedTeacher"
+              :options="renewalPlanEditor.teachers"
+              placeholder="Leave blank if not decided"
+              allow-clear
+            />
+          </a-form-item>
+        </template>
+        <a-form-item v-if="renewalPlanEditor.status === 'follow_up'" label="Follow-up date">
+          <a-date-picker v-model:value="renewalPlanEditor.followUpDate" value-format="YYYY-MM-DD" style="width: 100%" />
+        </a-form-item>
+        <a-form-item label="Note">
+          <a-textarea v-model:value="renewalPlanEditor.note" :rows="3" :maxlength="500" show-count placeholder="Optional" />
+        </a-form-item>
+        <a-form-item v-if="renewalPlanEditor.hasExistingPlan" label=" ">
+          <a-popconfirm title="Clear this renewal plan?" ok-text="Clear" cancel-text="Cancel" @confirm="clearRenewalPlan">
+            <a-button danger>Clear plan</a-button>
+          </a-popconfirm>
+        </a-form-item>
+      </a-form>
+    </a-modal>
 
     <a-modal
       :visible="modal.visible"
@@ -477,19 +774,19 @@
       @ok="submitImportComments"
     >
       <div class="import-help">
-        Upload a CSV file with headers. Supported formats:
+        Upload an Excel or CSV file with headers. Supported formats include:
         <code>student_id,comment,created_time</code>
         or
-        <code>student_name,parent_username,comment,created_time</code>.
+        <code>student_name,class_date,course,lesson_progress,comment</code>.
       </div>
       <a-upload
-        accept=".csv,text/csv"
+        accept=".xlsx,.xlsm,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv"
         :before-upload="beforeImportFileUpload"
         :file-list="importModal.fileList"
         :max-count="1"
         @remove="removeImportFile"
       >
-        <a-button>Select CSV File</a-button>
+        <a-button>Select Excel / CSV File</a-button>
       </a-upload>
       <div class="import-fallback-label">Optional: paste CSV here if you do not want to select a file.</div>
       <a-textarea
@@ -564,9 +861,21 @@
             >
               <div class="trial-package-head">
                 <strong>{{ trialPackage.package_label || 'Trial' }}</strong>
-                <a-tag :color="getTrialStatusColor(trialPackage.status)">
-                  {{ formatTrialStatus(trialPackage.status) }}
-                </a-tag>
+                <div class="trial-package-statuses">
+                  <a-tag :color="getTrialStatusColor(trialPackage.status)">
+                    {{ formatTrialStatus(trialPackage.status) }}
+                  </a-tag>
+                  <a-tag v-if="trialPackage.source === 'admin'" :color="trialOutcomeColor(trialPackage.outcome_status)">
+                    {{ trialOutcomeLabel(trialPackage.outcome_status) }}
+                  </a-tag>
+                </div>
+                <a-button
+                  v-if="canManageStudents && trialPackage.source === 'admin' && trialPackage.status === 'active' && trialPackage.trial_ended && trialPackage.outcome_status !== 'converted'"
+                  size="small"
+                  @click="openTrialOutcome(trialPackage)"
+                >
+                  Record outcome
+                </a-button>
                 <a-popconfirm
                   v-if="canManageStudents && trialPackage.source === 'admin' && trialPackage.status === 'active'"
                   title="Cancel this trial package?"
@@ -579,16 +888,52 @@
               </div>
               <div class="trial-course-list">
                 <div
-                  v-for="course in trialPackage.courses"
-                  :key="course.category"
+                  v-for="(course, courseIndex) in trialPackage.courses"
+                  :key="course.session_id || `${course.category}-${courseIndex}`"
                   class="trial-course-row"
                   :class="{ 'trial-course-missing': !course.configured }"
                 >
-                  <strong>{{ course.category }}</strong>
-                  <span v-if="course.configured">
-                    {{ course.class_name }} | {{ course.scheduled_date || 'Date TBD' }} | {{ course.day }} {{ course.time }} | {{ course.room }}
-                  </span>
-                  <span v-else>Not selected</span>
+                  <div class="trial-course-main">
+                    <strong>{{ course.category }}</strong>
+                    <span v-if="course.configured">
+                      {{ course.class_name }} | {{ course.scheduled_date || 'Date TBD' }} | {{ course.day }} {{ course.time }} | {{ course.room }}
+                    </span>
+                    <span v-else>Not selected</span>
+                  </div>
+                  <div v-if="trialPackage.source === 'admin' && course.session_id" class="trial-session-teacher">
+                    <a-button
+                      v-if="canManageStudents && course.can_reschedule"
+                      size="small"
+                      type="primary"
+                      ghost
+                      @click="openTrialReschedule(course)"
+                    >
+                      Reschedule
+                    </a-button>
+                    <a-select
+                      v-if="canManageStudents"
+                      v-model:value="course.teacher_name"
+                      :options="trialTeacherOptions"
+                      :loading="trialTeacherLoading"
+                      show-search
+                      option-filter-prop="label"
+                      allow-clear
+                      placeholder="Teacher (optional)"
+                      style="width: 190px"
+                    />
+                    <span v-else>Teacher: {{ course.teacher_name || 'Not assigned' }}</span>
+                    <a-button
+                      v-if="canManageStudents"
+                      size="small"
+                      :loading="trialTeacherSavingId === course.session_id"
+                      @click="saveTrialTeacher(course)"
+                    >
+                      Save teacher
+                    </a-button>
+                    <a-tag :color="trialBonusStatusColor(course.bonus_status)">
+                      {{ trialBonusStatusLabel(course.bonus_status) }}
+                    </a-tag>
+                  </div>
                 </div>
               </div>
             </section>
@@ -604,15 +949,71 @@
             >
               <div class="course-history-main">
                 <strong>{{ course.class_name || '-' }}</strong>
-                <a-tag :color="course.course_status === 'Finished' ? 'default' : 'green'">
-                  {{ course.course_status }}
-                </a-tag>
+                <div class="course-history-actions">
+                  <a-tag :color="courseStatusColor(course.course_status)">
+                    {{ course.course_status }}
+                  </a-tag>
+                  <a-button
+                    v-if="canManageStudents && course.course_status === 'Active' && !course.upcoming_freeze"
+                    type="link"
+                    size="small"
+                    @click="openCourseFreeze(course)"
+                  >
+                    Freeze course
+                  </a-button>
+                  <a-button
+                    v-if="canManageStudents && (course.current_freeze || course.upcoming_freeze)"
+                    type="link"
+                    size="small"
+                    @click="openCourseFreeze(course, course.current_freeze || course.upcoming_freeze)"
+                  >
+                    Edit freeze
+                  </a-button>
+                  <a-popconfirm
+                    v-if="canManageStudents && course.current_freeze"
+                    title="Resume this course today? The student will return to today's schedule."
+                    ok-text="Resume now"
+                    @confirm="finishCourseFreeze(course.current_freeze)"
+                  >
+                    <a-button type="link" size="small">Resume now</a-button>
+                  </a-popconfirm>
+                  <a-popconfirm
+                    v-if="canManageStudents && course.upcoming_freeze"
+                    title="Cancel this scheduled freeze?"
+                    ok-text="Cancel freeze"
+                    @confirm="finishCourseFreeze(course.upcoming_freeze)"
+                  >
+                    <a-button type="link" danger size="small">Cancel freeze</a-button>
+                  </a-popconfirm>
+                  <a-button
+                    v-if="canManageStudents && ['Active', 'Frozen'].includes(course.course_status)"
+                    type="link"
+                    danger
+                    size="small"
+                    @click="openCourseEnd(course)"
+                  >
+                    End course
+                  </a-button>
+                </div>
               </div>
               <div class="course-history-meta">
                 <span>Term: {{ course.term || '-' }}</span>
                 <span>{{ course.day || '-' }} {{ course.time || '-' }}</span>
                 <span>{{ course.room || '-' }}</span>
                 <span>{{ course.start_date || '-' }} - {{ course.end_date || '-' }}</span>
+              </div>
+              <div v-if="course.freeze_history?.length" class="course-freeze-history">
+                <div
+                  v-for="freeze in course.freeze_history"
+                  :key="freeze.id"
+                  class="course-freeze-history-item"
+                >
+                  <a-tag :color="freezeStatusColor(freeze.display_status)">
+                    {{ freeze.display_status }}
+                  </a-tag>
+                  <span>Freeze {{ freeze.start_date }} · Resume {{ freeze.resume_date }}</span>
+                  <span v-if="freeze.reason" class="course-freeze-reason">{{ freeze.reason }}</span>
+                </div>
               </div>
             </div>
             <span v-if="!detail.record.course_history || detail.record.course_history.length === 0">-</span>
@@ -623,7 +1024,7 @@
           <div class="absence-history">
             <div
               v-for="absence in detail.record.absence_records"
-              :key="absence.adjustment_id"
+              :key="absence.record_key || `absence-${absence.adjustment_id}`"
               class="absence-history-item"
             >
               <div class="absence-history-main">
@@ -682,9 +1083,138 @@
     </a-modal>
 
     <a-modal
+      v-model:visible="courseEnd.visible"
+      :title="`End course · ${courseEnd.className}`"
+      ok-text="End course"
+      cancel-text="Cancel"
+      :confirm-loading="courseEnd.saving"
+      :ok-button-props="{ danger: true, disabled: !courseEnd.endDate }"
+      @ok="saveCourseEnd"
+      @cancel="closeCourseEnd"
+    >
+      <a-alert
+        type="warning"
+        show-icon
+        message="Future classes after this date will be removed. Past attendance, comments, and course history will be kept."
+        style="margin-bottom: 18px"
+      />
+      <a-form-item label="Last active date" required>
+        <a-date-picker
+          v-model:value="courseEnd.endDate"
+          value-format="YYYY-MM-DD"
+          :disabled-date="disableCourseEndDate"
+          style="width: 100%"
+        />
+      </a-form-item>
+    </a-modal>
+
+    <a-modal
+      v-model:visible="trialReschedule.visible"
+      :title="`Reschedule trial · ${trialReschedule.course}`"
+      width="680px"
+      ok-text="Save new time"
+      :confirm-loading="trialReschedule.saving"
+      @ok="saveTrialReschedule"
+    >
+      <a-alert
+        type="info"
+        show-icon
+        :message="`Current: ${trialReschedule.currentDate} · ${trialReschedule.currentTime} · ${trialReschedule.currentRoom}`"
+        description="The course and teacher stay unchanged. Only this trial session will move."
+        style="margin-bottom: 18px"
+      />
+      <div class="trial-booking-fields">
+        <a-form-item label="Course">
+          <a-input :value="trialReschedule.course" disabled />
+        </a-form-item>
+        <a-form-item label="New date" required>
+          <a-date-picker
+            v-model:value="trialReschedule.date"
+            :disabled-date="disablePastTrialRescheduleDate"
+            style="width: 100%"
+            @change="loadTrialRescheduleOptions"
+          />
+        </a-form-item>
+      </div>
+      <a-form-item label="Booking method">
+        <a-radio-group v-model:value="trialReschedule.mode" button-style="solid" @change="loadTrialRescheduleOptions">
+          <a-radio-button value="existing">Existing class</a-radio-button>
+          <a-radio-button value="flexible">Flexible trial slot</a-radio-button>
+        </a-radio-group>
+      </a-form-item>
+      <a-form-item :label="trialReschedule.mode === 'flexible' ? 'New time and room' : 'New class, time and room'" required>
+        <a-select
+          v-model:value="trialReschedule.selectedKey"
+          :loading="trialReschedule.loading"
+          :disabled="!trialReschedule.date"
+          show-search
+          option-filter-prop="label"
+          not-found-content="No matching classes"
+          :options="trialReschedule.options.map((item) => ({
+            value: item.option_key,
+            label: trialRescheduleOptionLabel(item),
+            disabled: item.remaining < 1 || item.student_conflict,
+          }))"
+          placeholder="Type to search course, time or room"
+        />
+        <div
+          v-if="trialReschedule.loaded && !trialReschedule.loading && trialReschedule.date && !trialReschedule.options.length"
+          class="trial-empty-help"
+        >
+          No available {{ trialReschedule.course }} time is configured for this date.
+        </div>
+        <div v-if="selectedTrialRescheduleOption?.teacher_confirmation_required" class="trial-teacher-warning">
+          No regular class is running in this room at that time. Teacher confirmation is needed.
+        </div>
+      </a-form-item>
+    </a-modal>
+
+    <a-modal
+      v-model:visible="courseFreeze.visible"
+      :title="`${courseFreeze.freezeId ? 'Edit' : 'Freeze'} course · ${courseFreeze.className}`"
+      ok-text="Save freeze"
+      cancel-text="Cancel"
+      :confirm-loading="courseFreeze.saving"
+      :ok-button-props="{ disabled: !courseFreeze.startDate || !courseFreeze.resumeDate }"
+      @ok="saveCourseFreeze"
+      @cancel="closeCourseFreeze"
+    >
+      <a-alert
+        type="info"
+        show-icon
+        message="The seat stays reserved. No lesson count or course end date will change. The student returns automatically on the resume date."
+        style="margin-bottom: 18px"
+      />
+      <a-form-item label="Freeze from" required>
+        <a-date-picker
+          v-model:value="courseFreeze.startDate"
+          value-format="YYYY-MM-DD"
+          :disabled-date="disableCourseFreezeStartDate"
+          style="width: 100%"
+        />
+      </a-form-item>
+      <a-form-item label="Resume on" required>
+        <a-date-picker
+          v-model:value="courseFreeze.resumeDate"
+          value-format="YYYY-MM-DD"
+          :disabled-date="disableCourseFreezeResumeDate"
+          style="width: 100%"
+        />
+      </a-form-item>
+      <a-form-item label="Reason">
+        <a-textarea
+          v-model:value="courseFreeze.reason"
+          :maxlength="500"
+          :rows="3"
+          placeholder="Optional reason for the temporary freeze"
+        />
+      </a-form-item>
+    </a-modal>
+
+    <a-modal
       v-model:visible="trialBooking.visible"
       title="New trial student"
-      width="720px"
+      width="900px"
       ok-text="Book trial"
       :confirm-loading="trialBooking.saving"
       @ok="saveTrialBooking"
@@ -710,12 +1240,23 @@
       </a-form-item>
       <div v-for="(session, index) in trialBooking.sessions" :key="index" class="trial-booking-session">
         <strong>Session {{ index + 1 }} · {{ session.label }} · {{ session.duration }} minutes</strong>
-        <div class="trial-booking-fields">
+        <div class="trial-booking-fields trial-session-fields">
           <a-form-item label="Subject">
             <a-select v-model:value="session.subject" :options="trialSubjects" :disabled="session.subjectLocked" @change="onTrialSubjectChange(index)" />
           </a-form-item>
           <a-form-item label="Date">
             <a-date-picker v-model:value="session.date" style="width: 100%" @change="loadTrialOptions(index)" />
+          </a-form-item>
+          <a-form-item label="Teacher">
+            <a-select
+              v-model:value="session.teacherName"
+              :options="trialTeacherOptions"
+              :loading="trialTeacherLoading"
+              show-search
+              option-filter-prop="label"
+              allow-clear
+              placeholder="Optional"
+            />
           </a-form-item>
         </div>
         <a-form-item v-if="supportsFlexibleTrial(session.subject)" label="Booking method">
@@ -729,12 +1270,15 @@
             v-model:value="session.selectedKey"
             :loading="session.loading"
             :disabled="!session.date"
+            show-search
+            option-filter-prop="label"
+            not-found-content="No matching classes"
             :options="session.options.map((item) => ({
               value: item.option_key,
               label: getTrialOptionLabel(index, item),
               disabled: item.remaining < 1 || trialOptionConflicts(index, item),
             }))"
-            :placeholder="session.mode === 'flexible' ? `Select a ${session.duration}-minute time and room` : 'Select an available class'"
+            :placeholder="session.mode === 'flexible' ? `Type to search a ${session.duration}-minute time and room` : 'Type to search course, time or room'"
             @change="onTrialClassChange(index)"
           />
           <div v-if="session.loaded && !session.loading && session.date && !session.options.length" class="trial-empty-help">
@@ -757,19 +1301,46 @@
         <a-textarea v-model:value="trialBooking.note" :rows="2" :maxlength="500" />
       </a-form-item>
     </a-modal>
+
+    <a-modal
+      v-model:visible="trialOutcome.visible"
+      title="Record trial outcome"
+      ok-text="Save outcome"
+      :confirm-loading="trialOutcome.saving"
+      @ok="saveTrialOutcome"
+    >
+      <a-alert
+        type="info"
+        show-icon
+        message="To record a successful conversion, close this dialog and use Add course. The formal enrollment will mark the trial as Converted automatically."
+        style="margin-bottom: 16px"
+      />
+      <a-form-item label="Outcome" required>
+        <a-select
+          v-model:value="trialOutcome.status"
+          :options="[
+            { value: 'not_converted', label: 'Not converted' },
+            { value: 'follow_up', label: 'Follow-up' },
+          ]"
+        />
+      </a-form-item>
+      <a-form-item label="Note">
+        <a-textarea v-model:value="trialOutcome.note" :rows="3" :maxlength="500" placeholder="Optional reason or follow-up note" />
+      </a-form-item>
+    </a-modal>
   </div>
 </template>
 
 <script setup lang="ts">
 import { FormInstance, message } from 'ant-design-vue';
 import dayjs, { Dayjs } from 'dayjs';
-import { addCourseApi, availableSlotsApi, createApi, creationLogApi, deleteApi, detailApi, importCommentsApi, listApi, quickCreateApi, updateApi } from '/@/api/admin/student';
+import { addCourseApi, availableSlotsApi, createApi, creationLogApi, deleteApi, detailApi, endCourseApi, expiryReportApi, freezeCourseApi, importCommentsApi, listApi, quickCreateApi, resumeCourseApi, saveRenewalPlanApi, teacherRenewalReportApi, updateApi } from '/@/api/admin/student';
 import { listApi as listCourseCatalogApi } from '/@/api/admin/course';
 import { listApi as listUserApi } from '/@/api/admin/user';
 import { listApi as listTermApi } from '/@/api/admin/term';
 import { listApi as listThingApi } from '/@/api/admin/thing';
 import { listApi as listTimeApi } from '/@/api/admin/time';
-import { templatesApi as trialTemplatesApi, optionsApi as trialOptionsApi, createApi as createTrialApi, cancelApi as cancelTrialApi } from '/@/api/admin/trial-booking';
+import { templatesApi as trialTemplatesApi, teachersApi as trialTeachersApi, optionsApi as trialOptionsApi, reportApi as trialReportApi, createApi as createTrialApi, rescheduleApi as rescheduleTrialApi, updateTeacherApi, recordOutcomeApi, cancelApi as cancelTrialApi } from '/@/api/admin/trial-booking';
 import { ADMIN_USER_ROLE } from '/@/store/constants';
 import { useRoute, useRouter } from 'vue-router';
 import { notifyScheduleDataChanged } from '/@/utils/schedule-sync';
@@ -779,7 +1350,7 @@ const route = useRoute();
 const router = useRouter();
 const canManageStudents = computed(() => localStorage.getItem(ADMIN_USER_ROLE) !== '2');
 
-const trialSubjects = ['Robotics', 'Coding', 'AI', '3D', 'VEX IQ', 'VEX V5', 'Spark Maths']
+const trialSubjects = ['Robotics', 'Coding', 'AI', '3D', 'VEX IQ', 'VEX V5', 'Spark Maths', 'Tech Innovator']
   .map((value) => ({ value, label: value }));
 type TrialSessionForm = {
   label: string;
@@ -794,6 +1365,7 @@ type TrialSessionForm = {
   options: any[];
   loading: boolean;
   loaded: boolean;
+  teacherName: string;
 };
 type TrialPackageTemplate = {
   key: string;
@@ -809,6 +1381,9 @@ type TrialPackageTemplate = {
 };
 const trialPackageTemplates = ref<TrialPackageTemplate[]>([]);
 const trialTemplatesLoading = ref(false);
+const trialTeacherNames = ref<string[]>([]);
+const trialTeacherLoading = ref(false);
+const trialTeacherSavingId = ref<number | null>(null);
 const newTrialSession = (spec: TrialPackageTemplate['sessions'][number]): TrialSessionForm => ({
   label: spec.label,
   subject: spec.subject,
@@ -817,6 +1392,7 @@ const newTrialSession = (spec: TrialPackageTemplate['sessions'][number]): TrialS
   startInterval: spec.start_interval || 30,
   subjectLocked: !!spec.subject_locked,
   date: null, mode: 'existing', selectedKey: undefined, options: [], loading: false, loaded: false,
+  teacherName: '',
 });
 const trialBooking = reactive({
   visible: false,
@@ -828,6 +1404,162 @@ const trialBooking = reactive({
   packageType: 'standard',
   sessions: [] as TrialSessionForm[],
 });
+const trialReportColumns = [
+  { title: 'Student', key: 'student', width: 150, fixed: 'left' },
+  { title: 'Trial package', dataIndex: 'package_label', key: 'package_label', width: 180 },
+  { title: 'Sessions and teachers', key: 'sessions', width: 410 },
+  { title: 'Outcome', key: 'outcome', width: 130 },
+  { title: 'Formal course', dataIndex: 'converted_course', key: 'converted_course', width: 140 },
+];
+const trialReport = reactive({
+  visible: false,
+  loading: false,
+  summary: {} as any,
+  rows: [] as any[],
+});
+const expiryTermColumns = [
+  { title: 'Term', dataIndex: 'term_title', key: 'term_title', width: 210 },
+  { title: 'Term end', dataIndex: 'term_end_date', key: 'term_end_date', width: 120 },
+  { title: 'Active students', dataIndex: 'active_students', key: 'active_students', width: 125 },
+  { title: 'Active enrollments', dataIndex: 'active_enrollments', key: 'active_enrollments', width: 145 },
+  { title: 'Expiring students', dataIndex: 'expiring_students', key: 'expiring_students', width: 135 },
+  { title: 'Expiring enrollments', dataIndex: 'expiring_enrollments', key: 'expiring_enrollments', width: 155 },
+  { title: 'Next expiry', dataIndex: 'next_expiry_date', key: 'next_expiry_date', width: 120 },
+];
+const expiryStudentColumns = [
+  { title: 'Student', key: 'student', width: 170, fixed: 'left' },
+  { title: 'Term', dataIndex: 'term_title', key: 'term_title', width: 180 },
+  { title: 'Course', dataIndex: 'course', key: 'course', width: 140 },
+  { title: 'Schedule', key: 'schedule', width: 230 },
+  { title: 'Expiry date', dataIndex: 'expiry_date', key: 'expiry_date', width: 120 },
+  { title: 'Remaining', key: 'days_remaining', width: 110 },
+];
+const expiryReport = reactive({
+  visible: false,
+  loading: false,
+  days: 30,
+  termId: undefined as number | undefined,
+  asOfDate: '',
+  summary: {} as any,
+  terms: [] as any[],
+  rows: [] as any[],
+});
+const filteredExpiryRows = computed(() => (
+  expiryReport.termId
+    ? expiryReport.rows.filter((row) => row.term_id === expiryReport.termId)
+    : expiryReport.rows
+));
+const teacherRenewalSummaryColumns = [
+  { title: 'Teacher', dataIndex: 'teacher_name', key: 'teacher_name', width: 150, fixed: 'left' },
+  { title: 'Class rows', dataIndex: 'class_rows', key: 'class_rows', width: 105 },
+  { title: 'Enrollments', dataIndex: 'enrollments', key: 'enrollments', width: 110 },
+  { title: 'Distinct students', dataIndex: 'distinct_students', key: 'distinct_students', width: 135 },
+  { title: 'Expiring students', dataIndex: 'expiring_students', key: 'expiring_students', width: 135 },
+  { title: 'Expiring enrollments', dataIndex: 'expiring_enrollments', key: 'expiring_enrollments', width: 155 },
+  { title: 'Renewed', dataIndex: 'renewed_students', key: 'renewed_students', width: 95 },
+  { title: 'Planned', dataIndex: 'planned_students', key: 'planned_students', width: 95 },
+  { title: 'Follow-up', dataIndex: 'needs_follow_up_students', key: 'needs_follow_up_students', width: 100 },
+  { title: 'Not renewing', dataIndex: 'not_renewing_students', key: 'not_renewing_students', width: 115 },
+];
+const teacherRenewalDetailColumns = [
+  { title: 'Student', key: 'student', width: 170, fixed: 'left' },
+  { title: 'Teacher', dataIndex: 'teacher_name', key: 'teacher_name', width: 120 },
+  { title: 'Course', dataIndex: 'course', key: 'course', width: 130 },
+  { title: 'Schedule', key: 'schedule', width: 220 },
+  { title: 'Expiry date', dataIndex: 'expiry_date', key: 'expiry_date', width: 120 },
+  { title: 'Status', key: 'renewal_status', width: 170 },
+  { title: 'Renewal plan', key: 'renewal_plan', width: 250 },
+  { title: 'Renewal enrollment', key: 'renewal', width: 280 },
+  { title: 'Operation', key: 'operation', width: 100, fixed: 'right' },
+];
+const teacherRenewalReport = reactive({
+  visible: false,
+  loading: false,
+  days: 365,
+  termId: undefined as number | undefined,
+  teacherFilter: undefined as string | undefined,
+  statusFilter: undefined as string | undefined,
+  asOfDate: '',
+  summary: {} as any,
+  terms: [] as any[],
+  teachers: [] as any[],
+  rows: [] as any[],
+});
+const filteredTeacherRenewalRows = computed(() => teacherRenewalReport.rows.filter((row) => (
+  (!teacherRenewalReport.teacherFilter || row.teacher_name === teacherRenewalReport.teacherFilter)
+  && (!teacherRenewalReport.statusFilter || row.renewal_status === teacherRenewalReport.statusFilter)
+)));
+const renewalPlanEditor = reactive({
+  visible: false,
+  saving: false,
+  hasExistingPlan: false,
+  orderId: undefined as number | undefined,
+  studentId: undefined as number | undefined,
+  studentName: '',
+  currentCourse: '',
+  currentTeacher: '',
+  status: 'same_course_same_teacher',
+  plannedTermId: undefined as number | undefined,
+  plannedCourse: '',
+  plannedTeacher: '',
+  followUpDate: undefined as string | undefined,
+  note: '',
+  terms: [] as any[],
+  courses: [] as Array<{ value: string }>,
+  teachers: [] as Array<{ value: string }>,
+});
+const renewalPlanNeedsDestination = computed(() => [
+  'same_course_same_teacher', 'upgrade_same_teacher', 'renew_different',
+].includes(renewalPlanEditor.status));
+const trialOutcome = reactive({
+  visible: false,
+  saving: false,
+  packageKey: '',
+  status: 'not_converted',
+  note: '',
+});
+const trialReschedule = reactive({
+  visible: false,
+  saving: false,
+  loading: false,
+  loaded: false,
+  sessionId: undefined as number | undefined,
+  studentId: undefined as number | undefined,
+  course: '',
+  subject: '',
+  duration: 90,
+  currentDate: '',
+  currentTime: '',
+  currentRoom: '',
+  date: null as Dayjs | null,
+  mode: 'existing' as 'existing' | 'flexible',
+  selectedKey: undefined as string | undefined,
+  options: [] as any[],
+});
+
+const trialCourseSubject = (course: string) => {
+  if (['Creator', 'WeDo', 'Spike'].includes(course)) return 'Robotics';
+  if (['Scratch JR', 'Scratch', 'Roblox', 'Python', 'Java'].includes(course)) return 'Coding';
+  if (course === '3D Modelling') return '3D';
+  return course;
+};
+
+const selectedTrialRescheduleOption = computed(() =>
+  trialReschedule.options.find((item) => item.option_key === trialReschedule.selectedKey)
+);
+
+const disablePastTrialRescheduleDate = (current: Dayjs) =>
+  Boolean(current && current.isBefore(dayjs().startOf('day')));
+
+const trialRescheduleOptionLabel = (option: any) => {
+  const availability = option.student_conflict
+    ? 'Student time conflict'
+    : option.remaining < 1
+      ? 'Full'
+      : `${option.remaining} seats left`;
+  const teacherStatus = option.teacher_confirmation_required ? ' · Teacher confirmation needed' : '';
+  return `${option.course} · ${option.start}-${option.end} · ${option.room} · ${availability}${teacherStatus}`;
+};
 
 const applyTrialPackageTemplate = () => {
   const template = trialPackageTemplates.value.find((item) => item.key === trialBooking.packageType);
@@ -907,6 +1639,20 @@ const trialSessionsConflict = () => {
   );
 };
 
+const loadTrialTeacherOptions = async () => {
+  if (trialTeacherLoading.value || trialTeacherNames.value.length) return;
+  trialTeacherLoading.value = true;
+  try {
+    const response = await trialTeachersApi();
+    if (response.code !== 0) throw new Error(response.msg || 'Could not load trial teachers');
+    trialTeacherNames.value = response.data || [];
+  } catch (error: any) {
+    message.error(error?.message || error?.msg || 'Could not load trial teachers');
+  } finally {
+    trialTeacherLoading.value = false;
+  }
+};
+
 const openTrialBooking = async () => {
   trialBooking.studentName = '';
   trialBooking.age = undefined;
@@ -916,6 +1662,7 @@ const openTrialBooking = async () => {
   trialBooking.sessions = [];
   trialBooking.visible = true;
   trialTemplatesLoading.value = true;
+  void loadTrialTeacherOptions();
   try {
     if (!trialPackageTemplates.value.length) {
       const templatesResponse = await trialTemplatesApi();
@@ -967,6 +1714,93 @@ const loadTrialOptions = async (index: number) => {
   }
 };
 
+const loadTrialRescheduleOptions = async () => {
+  trialReschedule.selectedKey = undefined;
+  trialReschedule.options = [];
+  trialReschedule.loaded = false;
+  if (!trialReschedule.date || !trialReschedule.sessionId || !trialReschedule.studentId) return;
+  const queryDate = trialReschedule.date.format('YYYY-MM-DD');
+  const queryMode = trialReschedule.mode;
+  trialReschedule.loading = true;
+  try {
+    const response = await trialOptionsApi({
+      subject: trialReschedule.subject,
+      date: queryDate,
+      mode: queryMode,
+      duration: trialReschedule.duration,
+      course: trialReschedule.course,
+      student_id: trialReschedule.studentId,
+      session_id: trialReschedule.sessionId,
+    });
+    if (
+      trialReschedule.date?.format('YYYY-MM-DD') === queryDate
+      && trialReschedule.mode === queryMode
+    ) {
+      if (response.code !== 0) throw new Error(response.msg || 'Could not load trial times');
+      trialReschedule.options = response.data || [];
+      trialReschedule.loaded = true;
+    }
+  } catch (error: any) {
+    message.error(error?.message || error?.msg || 'Could not load trial times');
+  } finally {
+    trialReschedule.loading = false;
+  }
+};
+
+const openTrialReschedule = (course: any) => {
+  trialReschedule.sessionId = course.session_id;
+  trialReschedule.studentId = detail.record.id;
+  trialReschedule.course = course.class_name;
+  trialReschedule.subject = trialCourseSubject(course.class_name);
+  trialReschedule.duration = course.duration || 90;
+  trialReschedule.currentDate = course.scheduled_date || '';
+  trialReschedule.currentTime = course.time || '';
+  trialReschedule.currentRoom = course.room || '';
+  trialReschedule.date = course.scheduled_date ? dayjs(course.scheduled_date) : null;
+  trialReschedule.mode = course.booking_mode === 'flexible' ? 'flexible' : 'existing';
+  trialReschedule.selectedKey = undefined;
+  trialReschedule.options = [];
+  trialReschedule.loaded = false;
+  trialReschedule.visible = true;
+  void loadTrialRescheduleOptions();
+};
+
+const saveTrialReschedule = async () => {
+  const option = selectedTrialRescheduleOption.value;
+  if (!trialReschedule.sessionId || !trialReschedule.date || !option) {
+    message.warning('Select the new date and time');
+    return;
+  }
+  trialReschedule.saving = true;
+  try {
+    const data = trialReschedule.mode === 'flexible'
+      ? {
+          session_id: trialReschedule.sessionId,
+          date: trialReschedule.date.format('YYYY-MM-DD'),
+          mode: 'flexible',
+          room_id: option.room_id,
+          start: option.start,
+        }
+      : {
+          session_id: trialReschedule.sessionId,
+          date: trialReschedule.date.format('YYYY-MM-DD'),
+          mode: 'existing',
+          lesson_id: option.lesson_id,
+          start: option.start,
+        };
+    const response = await rescheduleTrialApi(data);
+    if (response.code !== 0) throw new Error(response.msg || 'Could not reschedule trial');
+    trialReschedule.visible = false;
+    notifyScheduleDataChanged();
+    message.success('Trial session rescheduled');
+    if (detail.record.id) await loadStudentDetail(detail.record.id);
+  } catch (error: any) {
+    message.error(error?.message || error?.msg || 'Could not reschedule trial');
+  } finally {
+    trialReschedule.saving = false;
+  }
+};
+
 const saveTrialBooking = async () => {
   if (!trialBooking.studentName.trim()) {
     message.warning('Enter the new student name');
@@ -998,6 +1832,7 @@ const saveTrialBooking = async () => {
               date: session.date!.format('YYYY-MM-DD'),
               room_id: option.room_id,
               start: option.start,
+              teacher_name: session.teacherName.trim(),
             }
           : {
               mode: 'existing',
@@ -1005,6 +1840,7 @@ const saveTrialBooking = async () => {
               date: session.date!.format('YYYY-MM-DD'),
               lesson_id: option.lesson_id,
               start: option.start,
+              teacher_name: session.teacherName.trim(),
             };
       }),
     });
@@ -1030,6 +1866,261 @@ const cancelTrialBooking = async (packageKey: string) => {
     if (detail.record.id) await loadStudentDetail(detail.record.id);
   } catch (error: any) {
     message.error(error?.message || error?.msg || 'Could not cancel trial');
+  }
+};
+
+const openTrialReport = async () => {
+  trialReport.visible = true;
+  trialReport.loading = true;
+  try {
+    const response = await trialReportApi();
+    if (response.code !== 0) throw new Error(response.msg || 'Could not load trial report');
+    trialReport.summary = response.data?.summary || {};
+    trialReport.rows = response.data?.rows || [];
+  } catch (error: any) {
+    message.error(error?.message || error?.msg || 'Could not load trial report');
+  } finally {
+    trialReport.loading = false;
+  }
+};
+
+const openTrialReportStudent = (record: any) => {
+  trialReport.visible = false;
+  handleView({ id: record.student_id });
+};
+
+const loadExpiryReport = async () => {
+  expiryReport.loading = true;
+  try {
+    const response = await expiryReportApi({ days: expiryReport.days });
+    if (response.code !== 0) throw new Error(response.msg || 'Could not load expiry report');
+    expiryReport.asOfDate = response.data?.as_of_date || '';
+    expiryReport.summary = response.data?.summary || {};
+    expiryReport.terms = response.data?.terms || [];
+    expiryReport.rows = response.data?.rows || [];
+    if (expiryReport.termId && !expiryReport.terms.some((term) => term.term_id === expiryReport.termId)) {
+      expiryReport.termId = undefined;
+    }
+  } catch (error: any) {
+    message.error(error?.message || error?.msg || 'Could not load expiry report');
+  } finally {
+    expiryReport.loading = false;
+  }
+};
+
+const openExpiryReport = async () => {
+  expiryReport.visible = true;
+  await loadExpiryReport();
+};
+
+const openExpiryReportStudent = (record: any) => {
+  expiryReport.visible = false;
+  handleView({ id: record.student_id });
+};
+
+const expiryDaysColor = (days: number) => {
+  if (days <= 7) return 'red';
+  if (days <= 30) return 'orange';
+  return 'blue';
+};
+
+const loadTeacherRenewalReport = async () => {
+  teacherRenewalReport.loading = true;
+  try {
+    const response = await teacherRenewalReportApi({
+      days: teacherRenewalReport.days,
+      term_id: teacherRenewalReport.termId,
+    });
+    if (response.code !== 0) throw new Error(response.msg || 'Could not load teacher renewal report');
+    teacherRenewalReport.asOfDate = response.data?.as_of_date || '';
+    teacherRenewalReport.summary = response.data?.summary || {};
+    teacherRenewalReport.terms = response.data?.terms || [];
+    teacherRenewalReport.teachers = response.data?.teachers || [];
+    teacherRenewalReport.rows = response.data?.rows || [];
+    teacherRenewalReport.termId = response.data?.selected_term_id || undefined;
+    if (teacherRenewalReport.teacherFilter && !teacherRenewalReport.teachers.some(
+      (teacher) => teacher.teacher_name === teacherRenewalReport.teacherFilter,
+    )) {
+      teacherRenewalReport.teacherFilter = undefined;
+    }
+  } catch (error: any) {
+    message.error(error?.message || error?.msg || 'Could not load teacher renewal report');
+  } finally {
+    teacherRenewalReport.loading = false;
+  }
+};
+
+const openTeacherRenewalReport = async () => {
+  teacherRenewalReport.visible = true;
+  await loadTeacherRenewalReport();
+};
+
+const openTeacherRenewalStudent = (record: any) => {
+  teacherRenewalReport.visible = false;
+  handleView({ id: record.student_id });
+};
+
+const renewalStatusLabel = (status: string) => ({
+  renewed_same_course: 'Renewed · same course',
+  renewed_other_course: 'Renewed · other course',
+  pending: 'Pending expiry',
+  not_renewed: 'Expired · not renewed',
+}[status] || status || '-');
+
+const renewalStatusColor = (status: string) => {
+  if (status === 'renewed_same_course' || status === 'renewed_other_course') return 'green';
+  if (status === 'not_renewed') return 'red';
+  return 'orange';
+};
+
+const renewalPlanLabel = (status: string) => ({
+  same_course_same_teacher: 'Same course · same teacher',
+  upgrade_same_teacher: 'Upgrade · same teacher',
+  renew_different: 'Different class / teacher',
+  follow_up: 'Follow up later',
+  not_renewing: 'Not renewing',
+}[status] || status || '-');
+
+const renewalPlanColor = (status: string) => ({
+  same_course_same_teacher: 'blue',
+  upgrade_same_teacher: 'purple',
+  renew_different: 'cyan',
+  follow_up: 'orange',
+  not_renewing: 'red',
+}[status] || 'default');
+
+const loadRenewalPlanOptions = async () => {
+  try {
+    const [termResponse, courseResponse] = await Promise.all([
+      listTermApi({}),
+      listCourseCatalogApi({}),
+    ]);
+    renewalPlanEditor.terms = termResponse?.data || [];
+    renewalPlanEditor.courses = (courseResponse?.data || []).map((course: any) => ({
+      value: course.title,
+    }));
+  } catch (error: any) {
+    message.error(error?.message || error?.msg || 'Could not load renewal options');
+  }
+};
+
+const openRenewalPlan = async (record: any) => {
+  const plan = record.renewal_plan;
+  renewalPlanEditor.orderId = record.order_id;
+  renewalPlanEditor.studentId = record.student_id;
+  renewalPlanEditor.studentName = record.student_name;
+  renewalPlanEditor.currentCourse = record.course;
+  renewalPlanEditor.currentTeacher = record.teacher_name === 'Unassigned' ? '' : record.teacher_name;
+  renewalPlanEditor.hasExistingPlan = !!plan;
+  renewalPlanEditor.status = plan?.status || 'same_course_same_teacher';
+  renewalPlanEditor.plannedTermId = plan?.planned_term_id || undefined;
+  renewalPlanEditor.plannedCourse = plan?.planned_course || record.course || '';
+  renewalPlanEditor.plannedTeacher = plan?.planned_teacher || renewalPlanEditor.currentTeacher;
+  renewalPlanEditor.followUpDate = plan?.follow_up_date || undefined;
+  renewalPlanEditor.note = plan?.note || '';
+  const teacherNames = new Set(
+    teacherRenewalReport.teachers
+      .map((teacher) => teacher.teacher_name)
+      .filter((name) => name && name !== 'Unassigned'),
+  );
+  if (renewalPlanEditor.currentTeacher) teacherNames.add(renewalPlanEditor.currentTeacher);
+  renewalPlanEditor.teachers = Array.from(teacherNames).sort().map((value) => ({ value }));
+  renewalPlanEditor.visible = true;
+  if (!renewalPlanEditor.terms.length || !renewalPlanEditor.courses.length) {
+    await loadRenewalPlanOptions();
+  }
+};
+
+const closeRenewalPlan = () => {
+  if (!renewalPlanEditor.saving) renewalPlanEditor.visible = false;
+};
+
+const renewalFollowUpDateValue = () => {
+  if (!renewalPlanEditor.followUpDate) return '';
+  return dayjs(renewalPlanEditor.followUpDate).format('YYYY-MM-DD');
+};
+
+const saveRenewalPlan = async () => {
+  if (!renewalPlanEditor.orderId || !renewalPlanEditor.studentId) return;
+  if (renewalPlanEditor.status === 'upgrade_same_teacher' && !renewalPlanEditor.plannedCourse.trim()) {
+    message.warning('Select the upgraded course');
+    return;
+  }
+  if (
+    renewalPlanEditor.status === 'renew_different'
+    && !renewalPlanEditor.plannedCourse.trim()
+    && !renewalPlanEditor.plannedTeacher.trim()
+  ) {
+    message.warning('Enter the planned course or teacher');
+    return;
+  }
+  renewalPlanEditor.saving = true;
+  try {
+    const response = await saveRenewalPlanApi({
+      order_id: renewalPlanEditor.orderId,
+      student_id: renewalPlanEditor.studentId,
+      status: renewalPlanEditor.status,
+      planned_term_id: renewalPlanEditor.plannedTermId,
+      planned_course: renewalPlanNeedsDestination.value ? renewalPlanEditor.plannedCourse.trim() : '',
+      planned_teacher: renewalPlanNeedsDestination.value ? renewalPlanEditor.plannedTeacher.trim() : '',
+      follow_up_date: renewalPlanEditor.status === 'follow_up' ? renewalFollowUpDateValue() : '',
+      note: renewalPlanEditor.note.trim(),
+    });
+    if (response.code !== 0) throw new Error(response.msg || 'Could not save renewal plan');
+    message.success('Renewal plan saved');
+    renewalPlanEditor.visible = false;
+    await loadTeacherRenewalReport();
+  } catch (error: any) {
+    message.error(error?.message || error?.msg || 'Could not save renewal plan');
+  } finally {
+    renewalPlanEditor.saving = false;
+  }
+};
+
+const clearRenewalPlan = async () => {
+  if (!renewalPlanEditor.orderId || !renewalPlanEditor.studentId) return;
+  renewalPlanEditor.saving = true;
+  try {
+    const response = await saveRenewalPlanApi({
+      order_id: renewalPlanEditor.orderId,
+      student_id: renewalPlanEditor.studentId,
+      status: '',
+    });
+    if (response.code !== 0) throw new Error(response.msg || 'Could not clear renewal plan');
+    message.success('Renewal plan cleared');
+    renewalPlanEditor.visible = false;
+    await loadTeacherRenewalReport();
+  } catch (error: any) {
+    message.error(error?.message || error?.msg || 'Could not clear renewal plan');
+  } finally {
+    renewalPlanEditor.saving = false;
+  }
+};
+
+const openTrialOutcome = (trialPackage: any) => {
+  trialOutcome.packageKey = trialPackage.trial_request_id;
+  trialOutcome.status = trialPackage.outcome_status === 'follow_up' ? 'follow_up' : 'not_converted';
+  trialOutcome.note = trialPackage.outcome_note || '';
+  trialOutcome.visible = true;
+};
+
+const saveTrialOutcome = async () => {
+  if (!trialOutcome.packageKey || !trialOutcome.status) return;
+  trialOutcome.saving = true;
+  try {
+    const response = await recordOutcomeApi(
+      trialOutcome.packageKey,
+      trialOutcome.status,
+      trialOutcome.note.trim(),
+    );
+    if (response.code !== 0) throw new Error(response.msg || 'Could not save trial outcome');
+    trialOutcome.visible = false;
+    message.success('Trial outcome saved');
+    if (detail.record.id) await loadStudentDetail(detail.record.id);
+  } catch (error: any) {
+    message.error(error?.message || error?.msg || 'Could not save trial outcome');
+  } finally {
+    trialOutcome.saving = false;
   }
 };
 
@@ -1151,6 +2242,32 @@ const detail = reactive({
   record: {} as any,
 });
 const commentsExpanded = ref(false);
+const trialTeacherOptions = computed(() => {
+  return trialTeacherNames.value.map((value) => ({ value, label: value }));
+});
+
+const courseEnd = reactive({
+  visible: false,
+  saving: false,
+  orderId: undefined as number | undefined,
+  className: '',
+  startDate: undefined as string | undefined,
+  currentEndDate: undefined as string | undefined,
+  endDate: undefined as string | undefined,
+});
+
+const courseFreeze = reactive({
+  visible: false,
+  saving: false,
+  freezeId: undefined as number | undefined,
+  orderId: undefined as number | undefined,
+  className: '',
+  courseStartDate: undefined as string | undefined,
+  courseEndDate: undefined as string | undefined,
+  startDate: undefined as string | undefined,
+  resumeDate: undefined as string | undefined,
+  reason: '',
+});
 
 const importModal = reactive({
   visible: false,
@@ -1291,6 +2408,9 @@ const formatAbsenceStatus = (status: string | undefined) => {
     completed: 'Completed',
     rejected: 'Rejected',
     canceled: 'Canceled',
+    marked_absent: 'Marked absent',
+    sick_leave: 'Sick leave',
+    sick_leave_reverted: 'Sick leave reverted',
   };
   return labels[status || ''] || status || 'Unknown';
 };
@@ -1303,6 +2423,9 @@ const getAbsenceStatusColor = (status: string | undefined) => {
     completed: 'green',
     rejected: 'red',
     canceled: 'default',
+    marked_absent: 'red',
+    sick_leave: 'volcano',
+    sick_leave_reverted: 'default',
   };
   return colors[status || ''] || 'default';
 };
@@ -1328,6 +2451,36 @@ const getTrialStatusColor = (status: string | undefined) => {
   };
   return colors[status || ''] || 'purple';
 };
+
+const trialBonusStatusLabel = (status: string | undefined) => ({
+  eligible: 'Bonus eligible',
+  teacher_required: 'Teacher needed for bonus',
+  not_eligible: 'Not converted',
+} as Record<string, string>)[status || ''] || 'Not converted';
+
+const trialBonusStatusColor = (status: string | undefined) => ({
+  eligible: 'green',
+  teacher_required: 'orange',
+  not_eligible: 'default',
+} as Record<string, string>)[status || ''] || 'default';
+
+const trialOutcomeLabel = (status: string | undefined) => ({
+  pending: 'Pending outcome',
+  converted: 'Converted',
+  not_converted: 'Not converted',
+  follow_up: 'Follow-up',
+} as Record<string, string>)[status || ''] || 'Pending outcome';
+
+const trialOutcomeColor = (status: string | undefined) => ({
+  pending: 'default',
+  converted: 'green',
+  not_converted: 'red',
+  follow_up: 'orange',
+} as Record<string, string>)[status || ''] || 'default';
+
+const formatConversionRate = (rate: number | null | undefined) => (
+  rate === null || rate === undefined ? 'No decisions' : `${rate.toFixed(1)}%`
+);
 
 const visibleDetailComments = computed(() => {
   const comments = detail.record.comments || [];
@@ -1762,6 +2915,7 @@ const loadStudentDetail = async (studentId: number) => {
   detail.visible = true;
   detail.loading = true;
   commentsExpanded.value = false;
+  void loadTrialTeacherOptions();
   try {
     const res = await detailApi({ id: studentId });
     detail.record = res.data || {};
@@ -1770,6 +2924,160 @@ const loadStudentDetail = async (studentId: number) => {
     detail.visible = false;
   } finally {
     detail.loading = false;
+  }
+};
+
+const saveTrialTeacher = async (course: any) => {
+  if (!course.session_id) return;
+  trialTeacherSavingId.value = course.session_id;
+  try {
+    const teacherName = String(course.teacher_name || '').trim();
+    const response = await updateTeacherApi(course.session_id, teacherName);
+    if (response.code !== 0) throw new Error(response.msg || 'Failed to save trial teacher');
+    course.teacher_name = response.data.teacher_name;
+    course.bonus_status = response.data.bonus_status;
+    message.success(course.teacher_name ? 'Trial teacher saved' : 'Trial teacher cleared');
+  } catch (error: any) {
+    message.error(error?.message || error?.msg || 'Failed to save trial teacher');
+  } finally {
+    trialTeacherSavingId.value = null;
+  }
+};
+
+const openCourseEnd = (course: any) => {
+  const today = dayjs().format('YYYY-MM-DD');
+  courseEnd.orderId = course.order_id;
+  courseEnd.className = course.class_name || 'Course';
+  courseEnd.startDate = course.start_date;
+  courseEnd.currentEndDate = course.end_date;
+  courseEnd.endDate = dayjs(today).isAfter(dayjs(course.end_date), 'day')
+    ? course.end_date
+    : dayjs(today).isBefore(dayjs(course.start_date), 'day')
+      ? course.start_date
+      : today;
+  courseEnd.visible = true;
+};
+
+const closeCourseEnd = () => {
+  courseEnd.visible = false;
+  courseEnd.saving = false;
+};
+
+const disableCourseEndDate = (current: Dayjs) => (
+  Boolean(courseEnd.startDate && current.isBefore(dayjs(courseEnd.startDate), 'day'))
+  || Boolean(courseEnd.currentEndDate && current.isAfter(dayjs(courseEnd.currentEndDate), 'day'))
+);
+
+const saveCourseEnd = async () => {
+  if (!courseEnd.orderId || !courseEnd.endDate || !detail.record.id) return;
+  courseEnd.saving = true;
+  try {
+    const response = await endCourseApi({
+      student_id: detail.record.id,
+      order_id: courseEnd.orderId,
+      end_date: courseEnd.endDate,
+    });
+    if (response.code !== 0) throw new Error(response.msg || 'Could not end course');
+    notifyScheduleDataChanged();
+    message.success(response.msg || 'Course ended');
+    courseEnd.visible = false;
+    await loadStudentDetail(detail.record.id);
+    await getDataList();
+  } catch (error: any) {
+    message.error(error?.message || error?.msg || 'Could not end course');
+  } finally {
+    courseEnd.saving = false;
+  }
+};
+
+const courseStatusColor = (status: string) => {
+  if (status === 'Finished') return 'default';
+  if (status === 'Ends today') return 'orange';
+  if (status === 'Frozen') return 'blue';
+  return 'green';
+};
+
+const freezeStatusColor = (status: string) => {
+  if (status === 'Frozen') return 'blue';
+  if (status === 'Scheduled') return 'purple';
+  if (status === 'Completed') return 'green';
+  return 'default';
+};
+
+const openCourseFreeze = (course: any, freeze?: any) => {
+  const today = dayjs();
+  const defaultStart = dayjs(course.start_date).isAfter(today, 'day')
+    ? dayjs(course.start_date)
+    : today;
+  let defaultResume = defaultStart.add(7, 'day');
+  if (course.end_date && defaultResume.isAfter(dayjs(course.end_date), 'day')) {
+    defaultResume = dayjs(course.end_date);
+  }
+  courseFreeze.freezeId = freeze?.id;
+  courseFreeze.orderId = course.order_id;
+  courseFreeze.className = course.class_name || 'Course';
+  courseFreeze.courseStartDate = course.start_date;
+  courseFreeze.courseEndDate = course.end_date;
+  courseFreeze.startDate = freeze?.start_date || defaultStart.format('YYYY-MM-DD');
+  courseFreeze.resumeDate = freeze?.resume_date || defaultResume.format('YYYY-MM-DD');
+  courseFreeze.reason = freeze?.reason || '';
+  courseFreeze.visible = true;
+};
+
+const closeCourseFreeze = () => {
+  courseFreeze.visible = false;
+  courseFreeze.saving = false;
+};
+
+const disableCourseFreezeStartDate = (current: Dayjs) => (
+  Boolean(courseFreeze.courseStartDate && current.isBefore(dayjs(courseFreeze.courseStartDate), 'day'))
+  || Boolean(courseFreeze.courseEndDate && !current.isBefore(dayjs(courseFreeze.courseEndDate), 'day'))
+);
+
+const disableCourseFreezeResumeDate = (current: Dayjs) => (
+  Boolean(courseFreeze.startDate && !current.isAfter(dayjs(courseFreeze.startDate), 'day'))
+  || Boolean(courseFreeze.courseEndDate && current.isAfter(dayjs(courseFreeze.courseEndDate), 'day'))
+);
+
+const saveCourseFreeze = async () => {
+  if (!courseFreeze.orderId || !courseFreeze.startDate || !courseFreeze.resumeDate || !detail.record.id) return;
+  courseFreeze.saving = true;
+  try {
+    const response = await freezeCourseApi({
+      freeze_id: courseFreeze.freezeId,
+      student_id: detail.record.id,
+      order_id: courseFreeze.orderId,
+      start_date: courseFreeze.startDate,
+      resume_date: courseFreeze.resumeDate,
+      reason: courseFreeze.reason,
+    });
+    if (response.code !== 0) throw new Error(response.msg || 'Could not save course freeze');
+    notifyScheduleDataChanged();
+    message.success(response.msg || 'Course freeze saved');
+    courseFreeze.visible = false;
+    await loadStudentDetail(detail.record.id);
+    await getDataList();
+  } catch (error: any) {
+    message.error(error?.message || error?.msg || 'Could not save course freeze');
+  } finally {
+    courseFreeze.saving = false;
+  }
+};
+
+const finishCourseFreeze = async (freeze: any) => {
+  if (!freeze?.id || !detail.record.id) return;
+  try {
+    const response = await resumeCourseApi({
+      freeze_id: freeze.id,
+      student_id: detail.record.id,
+    });
+    if (response.code !== 0) throw new Error(response.msg || 'Could not update course freeze');
+    notifyScheduleDataChanged();
+    message.success(response.msg || 'Course freeze updated');
+    await loadStudentDetail(detail.record.id);
+    await getDataList();
+  } catch (error: any) {
+    message.error(error?.message || error?.msg || 'Could not update course freeze');
   }
 };
 
@@ -1787,8 +3095,8 @@ const closeImportComments = () => {
 
 const beforeImportFileUpload = (file: any) => {
   const fileName = String(file?.name || '').toLowerCase();
-  if (!fileName.endsWith('.csv')) {
-    message.warning('Please select a CSV file');
+  if (!['.xlsx', '.xlsm', '.csv'].some((extension) => fileName.endsWith(extension))) {
+    message.warning('Please select an Excel or CSV file');
     return false;
   }
   importModal.file = file;
@@ -1808,7 +3116,7 @@ const submitImportComments = async () => {
   }
   const text = importModal.text.trim();
   if (!importModal.file && !text) {
-    message.warning('Please select a CSV file or paste CSV content');
+    message.warning('Please select an Excel / CSV file or paste CSV content');
     return;
   }
   const formData = new FormData();
@@ -2112,6 +3420,210 @@ const hideModal = () => {
   gap: 10px;
 }
 
+.trial-report-summary {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(110px, 1fr));
+  border: 1px solid #d9d9d9;
+  margin-bottom: 8px;
+}
+
+.trial-report-summary > div {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-height: 72px;
+  padding: 12px 14px;
+  border-right: 1px solid #e8e8e8;
+}
+
+.trial-report-summary > div:last-child {
+  border-right: 0;
+}
+
+.trial-report-summary span,
+.trial-rate-note {
+  color: #64748b;
+}
+
+.trial-report-summary strong {
+  font-size: 24px;
+  line-height: 28px;
+}
+
+.trial-report-summary .trial-rate strong {
+  color: #1677ff;
+}
+
+.trial-rate-note {
+  margin-bottom: 16px;
+  font-size: 13px;
+}
+
+.trial-report-session {
+  align-items: center;
+  display: grid;
+  gap: 4px 8px;
+  grid-template-columns: minmax(220px, 1fr) auto;
+  line-height: 20px;
+  padding: 2px 0;
+}
+
+.expiry-report-toolbar {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 24px;
+  margin-bottom: 16px;
+}
+
+.expiry-report-toolbar > div {
+  align-items: center;
+  display: flex;
+  gap: 8px;
+}
+
+.expiry-report-date,
+.expiry-parent-account {
+  color: #64748b;
+}
+
+.expiry-report-date {
+  margin-left: auto;
+}
+
+.expiry-report-summary {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(140px, 1fr));
+  border: 1px solid #d9d9d9;
+  margin-bottom: 20px;
+}
+
+.expiry-report-summary > div {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-height: 72px;
+  padding: 12px 14px;
+  border-right: 1px solid #e8e8e8;
+}
+
+.expiry-report-summary > div:last-child {
+  border-right: 0;
+}
+
+.expiry-report-summary span {
+  color: #64748b;
+}
+
+.expiry-report-summary strong {
+  font-size: 24px;
+  line-height: 28px;
+}
+
+.expiry-report-summary .expiry-report-nearest {
+  color: #d46b08;
+  font-size: 18px;
+}
+
+.expiry-report-heading {
+  font-size: 16px;
+  margin: 18px 0 10px;
+}
+
+.teacher-renewal-summary {
+  border: 1px solid #d9d9d9;
+  display: grid;
+  grid-template-columns: repeat(8, minmax(115px, 1fr));
+  margin-bottom: 20px;
+}
+
+.teacher-report-note {
+  margin-bottom: 16px;
+}
+
+.teacher-renewal-summary > div {
+  border-right: 1px solid #e8e8e8;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-height: 72px;
+  padding: 12px 14px;
+}
+
+.teacher-renewal-summary > div:last-child {
+  border-right: 0;
+}
+
+.teacher-renewal-summary span {
+  color: #64748b;
+}
+
+.teacher-renewal-summary strong {
+  font-size: 22px;
+  line-height: 28px;
+}
+
+.teacher-renewal-summary .renewed-number {
+  color: #389e0d;
+}
+
+.teacher-renewal-summary .planned-number {
+  color: #1677ff;
+}
+
+.teacher-renewal-summary .follow-up-number {
+  color: #d46b08;
+}
+
+.teacher-renewal-detail-heading {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  justify-content: space-between;
+}
+
+.renewal-plan-detail {
+  color: #64748b;
+  font-size: 12px;
+  line-height: 18px;
+  margin-top: 3px;
+}
+
+.expiry-parent-account {
+  font-size: 12px;
+  margin-top: 2px;
+}
+
+@media (max-width: 760px) {
+  .expiry-report-date {
+    margin-left: 0;
+    width: 100%;
+  }
+
+  .expiry-report-summary {
+    grid-template-columns: repeat(2, minmax(120px, 1fr));
+  }
+
+  .teacher-renewal-summary {
+    grid-template-columns: repeat(2, minmax(120px, 1fr));
+  }
+
+  .expiry-report-summary > div:nth-child(2n) {
+    border-right: 0;
+  }
+}
+
+@media (max-width: 900px) {
+  .trial-report-summary {
+    grid-template-columns: repeat(2, minmax(120px, 1fr));
+  }
+
+  .trial-report-summary > div:nth-child(2n) {
+    border-right: 0;
+  }
+}
+
 .trial-package-item {
   border: 1px solid #d8c7ff;
   border-left: 4px solid #722ed1;
@@ -2127,6 +3639,13 @@ const hideModal = () => {
   margin-bottom: 8px;
 }
 
+.trial-package-statuses {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+}
+
 .trial-course-list {
   display: flex;
   flex-direction: column;
@@ -2135,10 +3654,25 @@ const hideModal = () => {
 
 .trial-course-row {
   color: #334155;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  line-height: 20px;
+  padding: 6px 0;
+}
+
+.trial-course-main {
   display: grid;
   gap: 10px;
   grid-template-columns: 78px minmax(0, 1fr);
-  line-height: 20px;
+}
+
+.trial-session-teacher {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-left: 88px;
 }
 
 .trial-course-missing {
@@ -2167,6 +3701,30 @@ const hideModal = () => {
   line-height: 20px;
 }
 
+.course-freeze-history {
+  border-top: 1px solid #dbeafe;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 10px;
+  padding-top: 8px;
+}
+
+.course-freeze-history-item {
+  align-items: center;
+  color: #334155;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  line-height: 22px;
+}
+
+.course-freeze-reason {
+  color: #64748b;
+  flex-basis: 100%;
+  padding-left: 4px;
+}
+
 .absence-history {
   display: flex;
   flex-direction: column;
@@ -2186,6 +3744,12 @@ const hideModal = () => {
   justify-content: space-between;
   gap: 10px;
   margin-bottom: 6px;
+}
+
+.course-history-actions {
+  align-items: center;
+  display: flex;
+  gap: 4px;
 }
 
 .absence-date {
@@ -2289,6 +3853,10 @@ const hideModal = () => {
   margin-top: 12px;
 }
 
+.trial-session-fields {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
 .trial-empty-help {
   color: #b45309;
   font-size: 12px;
@@ -2305,7 +3873,8 @@ const hideModal = () => {
 }
 
 @media (max-width: 640px) {
-  .trial-booking-fields {
+  .trial-booking-fields,
+  .trial-session-fields {
     grid-template-columns: 1fr;
     gap: 0;
   }

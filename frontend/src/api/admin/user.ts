@@ -9,6 +9,11 @@ enum URL {
     create = '/CSAA/admin/user/create',
     update = '/CSAA/admin/user/update',
     delete = '/CSAA/admin/user/delete',
+    changeOwnPassword = '/CSAA/admin/user/changeOwnPassword',
+    requestPasswordReset = '/CSAA/admin/user/requestPasswordReset',
+    resetPassword = '/CSAA/admin/user/resetPassword',
+    resetParentPassword = '/CSAA/admin/user/resetParentPassword',
+    resetParentPasswords = '/CSAA/admin/user/resetParentPasswords',
     userLogin = '/api/user/userLogin',
     userRegister = '/api/user/userRegister',
     updateUserPwd = '/api/user/updatePwd',
@@ -29,9 +34,14 @@ const detailApi = async (params: any) => get<any>({ url: URL.detail, params: par
 const createApi = async (data: any) => post<any>({ url: URL.create, params: {}, data: data, headers: { 'Content-Type': 'multipart/form-data;charset=utf-8' } });
 const updateApi = async (params: any, data: any) => post<any>({ url: URL.update,params: params, data: data, headers: { 'Content-Type': 'multipart/form-data;charset=utf-8' } });
 const deleteApi = async (params: any) => post<any>({ url: URL.delete, params: params, headers: {} });
+const changeOwnPasswordApi = async (data: any) => post<any>({ url: URL.changeOwnPassword, data, headers: {} });
+const requestPasswordResetApi = async (data: any) => post<any>({ url: URL.requestPasswordReset, data, headers: {} });
+const resetPasswordApi = async (data: any) => post<any>({ url: URL.resetPassword, data, headers: {} });
+const resetParentPasswordApi = async (data: any) => post<any>({ url: URL.resetParentPassword, data, headers: {} });
+const resetParentPasswordsApi = async (data: any) => post<any>({ url: URL.resetParentPasswords, data, headers: {} });
 const userLoginApi = async (data: LoginData) => post<any>({ url: URL.userLogin, data, headers: { 'Content-Type': 'multipart/form-data;charset=utf-8' } });
 const userRegisterApi = async (data: any) => post<any>({ url: URL.userRegister, params: {}, data: data, headers: { 'Content-Type': 'multipart/form-data;charset=utf-8' } });
 const updateUserPwdApi = async (params: any) => post<any>({ url: URL.updateUserPwd, params: params });
 const updateUserInfoApi = async (data: any) => post<any>({ url: URL.updateUserInfo, data: data, headers: { 'Content-Type': 'multipart/form-data;charset=utf-8' } });
 
-export { loginApi, listApi, detailApi, createApi, updateApi, deleteApi, userLoginApi, userRegisterApi, updateUserPwdApi, updateUserInfoApi};
+export { loginApi, listApi, detailApi, createApi, updateApi, deleteApi, changeOwnPasswordApi, requestPasswordResetApi, resetPasswordApi, resetParentPasswordApi, resetParentPasswordsApi, userLoginApi, userRegisterApi, updateUserPwdApi, updateUserInfoApi};

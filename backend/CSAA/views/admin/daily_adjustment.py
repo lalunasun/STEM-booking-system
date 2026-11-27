@@ -347,19 +347,24 @@ def save_batch(request):
             source_order = existing_move_into_source.source_order
         if not source_order:
             return APIResponse(code=1, msg='Student is not scheduled in the source class on this date')
-        existing_adjustment = DailyStudentAdjustment.objects.select_for_update().filter(
+        existing_source_adjustment = DailyStudentAdjustment.objects.select_for_update().filter(
             student_id=student_id,
             lesson_date=source_lesson_date,
+            source_lesson=source_lesson,
             status='active',
         ).first()
         can_retarget_existing_move = (
             adjustment_type == 'move' and
-            existing_adjustment and
-            existing_adjustment.adjustment_type == 'move' and
-            existing_adjustment.target_lesson_id == source_lesson.id
+            not existing_source_adjustment and
+            existing_move_into_source and
+            existing_move_into_source.adjustment_type == 'move'
         )
-        if existing_adjustment and not can_retarget_existing_move:
-            return APIResponse(code=1, msg=f'{source_order.child.name} already has a daily adjustment')
+        if existing_source_adjustment:
+            return APIResponse(
+                code=1,
+                msg=f'{source_order.child.name} already has a daily adjustment for this class',
+            )
+        existing_adjustment = existing_move_into_source if can_retarget_existing_move else None
 
         if adjustment_type == 'move':
             if target_lesson_id and not action.get('preserve_course'):
