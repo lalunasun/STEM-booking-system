@@ -1,0 +1,1 @@
+import{C as t,L as e}from"./index-q552kcYX.js";const d=async a=>e({url:"/CSAA/index/child/create",data:a,headers:{}}),i=async a=>t({url:"/CSAA/index/child/list",params:a,data:{},headers:{}}),r=async(a,s)=>e({url:"/CSAA/index/child/update",params:a,data:s,headers:{}});export{d as c,i as l,r as u};

@@ -14,6 +14,7 @@
         </button>
         <div v-if="profileMenuOpen" class="profile-dropdown">
           <button @click="goToOrders">Orders</button>
+          <button @click="openPasswordPanel">Change password</button>
           <button @click="logoutMobile">Log out</button>
         </div>
       </div>
@@ -443,6 +444,38 @@
       </div>
     </main>
 
+    <div v-if="passwordPanelOpen" class="mobile-sheet-backdrop" @click.self="closePasswordPanel">
+      <section class="mobile-sheet password-sheet">
+        <header class="mobile-sheet-head">
+          <div>
+            <div class="card-label">Account security</div>
+            <h2>Change password</h2>
+          </div>
+          <button aria-label="Close password form" @click="closePasswordPanel">×</button>
+        </header>
+
+        <label class="sheet-field-label">Current password</label>
+        <input v-model="passwordForm.current" class="sheet-input" type="password" autocomplete="current-password" />
+
+        <label class="sheet-field-label">New password</label>
+        <input
+          v-model="passwordForm.next"
+          class="sheet-input"
+          type="password"
+          autocomplete="new-password"
+          placeholder="At least 4 characters"
+        />
+
+        <label class="sheet-field-label">Confirm new password</label>
+        <input v-model="passwordForm.confirm" class="sheet-input" type="password" autocomplete="new-password" />
+
+        <button class="primary-action full-action" :disabled="passwordForm.submitting" @click="submitPasswordChange">
+          {{ passwordForm.submitting ? 'Updating...' : 'Change password' }}
+        </button>
+        <p class="password-help">Forgot the current password? Ask the school administrator to reset a temporary password.</p>
+      </section>
+    </div>
+
     <nav class="mobile-tabbar">
       <button class="active" @click="scrollHome">Home</button>
       <button @click="openBookPanel">Book</button>
@@ -460,6 +493,7 @@ import { listApi as listClassificationList } from '/@/api/index/classification';
 import { listApi as listThingList } from '/@/api/index/thing';
 import { listApi as listChildApi } from '/@/api/index/child';
 import { userOrderListApi } from '/@/api/index/order';
+import { updateUserPwdApi } from '/@/api/index/user';
 import { createCancelRequestApi, listCourseAdjustmentsApi } from '/@/api/index/course-adjustment';
 import {
   bookingCreateApi as createClassPassBookingApi,
@@ -479,9 +513,16 @@ const trialRef = ref(null);
 const selectedSlot = ref(null);
 const selectedOrder = ref(null);
 const profileMenuOpen = ref(false);
+const passwordPanelOpen = ref(false);
 const bookPanelOpen = ref(false);
 const reschedulePanelOpen = ref(false);
 const classPassPanelOpen = ref(false);
+const passwordForm = reactive({
+  current: '',
+  next: '',
+  confirm: '',
+  submitting: false,
+});
 const scheduleChange = reactive({
   orderId: '',
   order: null,
@@ -1099,6 +1140,50 @@ const goToOrders = () => {
   scrollOrders();
 };
 
+const openPasswordPanel = () => {
+  profileMenuOpen.value = false;
+  passwordForm.current = '';
+  passwordForm.next = '';
+  passwordForm.confirm = '';
+  passwordPanelOpen.value = true;
+};
+
+const closePasswordPanel = () => {
+  if (!passwordForm.submitting) {
+    passwordPanelOpen.value = false;
+  }
+};
+
+const submitPasswordChange = async () => {
+  if (!passwordForm.current || !passwordForm.next || !passwordForm.confirm) {
+    message.warning('Please complete all password fields.');
+    return;
+  }
+  if (passwordForm.next.length < 4) {
+    message.warning('New password must be at least 4 characters.');
+    return;
+  }
+  if (passwordForm.next !== passwordForm.confirm) {
+    message.warning('New passwords do not match.');
+    return;
+  }
+
+  passwordForm.submitting = true;
+  try {
+    await updateUserPwdApi({ id: userStore.user_id }, {
+      password: passwordForm.current,
+      newPassword1: passwordForm.next,
+      newPassword2: passwordForm.confirm,
+    });
+    passwordPanelOpen.value = false;
+    message.success('Password changed successfully.');
+  } catch (error) {
+    message.error(error?.msg || 'Unable to change password.');
+  } finally {
+    passwordForm.submitting = false;
+  }
+};
+
 const logoutMobile = async () => {
   profileMenuOpen.value = false;
   await userStore.logout();
@@ -1372,6 +1457,17 @@ const scrollKids = () => {
 
 .profile-dropdown button:hover {
   background: #eef9fb;
+}
+
+.password-sheet {
+  max-width: 520px;
+}
+
+.password-help {
+  margin: 12px 2px 0;
+  color: #667b91;
+  font-size: 12px;
+  line-height: 1.5;
 }
 
 .mobile-main {
