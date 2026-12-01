@@ -72,6 +72,25 @@ def _same_class_slot(left, right):
     )
 
 
+def _source_uses_target_room_slot(source_order, target_thing, target_date):
+    """The student's old seat becomes available during an in-place course change."""
+    source_thing = source_order.thing
+    return bool(
+        source_thing
+        and source_thing.tag_id == target_thing.tag_id
+        and source_thing.day == target_thing.day
+        and time_slot_key(source_thing.time) == time_slot_key(target_thing.time)
+        and source_order.expect_time.date() <= target_date <= source_order.return_time.date()
+    )
+
+
+def _target_occupied_count(source_order, target_lesson, target_date):
+    occupied = _occupied_count(target_lesson, target_date)
+    if _source_uses_target_room_slot(source_order, target_lesson.thing, target_date):
+        occupied = max(occupied - 1, 0)
+    return occupied
+
+
 def _target_lesson_from_slot(source_order, course, effective_date, room_id, time_id):
     target_day = next(day for day, index in DAY_INDEX.items() if index == effective_date.weekday())
     try:
@@ -221,7 +240,10 @@ def options(request):
             continue
         capacity = thing.tag.seat or 0
         occupancy_lesson = lesson or Lesson(thing=thing)
-        remaining = max(int(capacity) - _occupied_count(occupancy_lesson, first_date), 0) if capacity else None
+        remaining = max(
+            int(capacity) - _target_occupied_count(source_order, occupancy_lesson, first_date),
+            0,
+        ) if capacity else None
         data.append({
             'lesson_id': lesson.id if lesson else None,
             'room_id': thing.tag_id,
@@ -325,7 +347,7 @@ def create(request):
         transaction.set_rollback(True)
         return APIResponse(code=1, msg='The target date must be within the enrollment period')
     capacity = int(target_lesson.thing.tag.seat or 0)
-    if capacity and _occupied_count(target_lesson, first_target_date) >= capacity:
+    if capacity and _target_occupied_count(source_order, target_lesson, first_target_date) >= capacity:
         transaction.set_rollback(True)
         return APIResponse(code=1, msg=f'{target_lesson.thing.tag.title} is full')
     conflict = student_slot_conflict_on_date(

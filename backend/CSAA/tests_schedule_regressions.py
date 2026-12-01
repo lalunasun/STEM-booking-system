@@ -618,6 +618,43 @@ class ScheduleRegressionTests(TestCase):
         self.assertEqual(new_order.thing.tag_id, self.room.id)
         self.assertEqual(len(self.scheduled('2026-10-06')), 1)
 
+    def test_full_room_allows_in_place_course_upgrade_using_students_own_seat(self):
+        cpp = Course.objects.create(title='C++')
+        rule = RoomCoursePermission.objects.create(room=self.room, term=self.term)
+        rule.courses.add(self.course, cpp)
+        for index in range(3):
+            child = Child.objects.create(name=f'Other Full Room Student {index}')
+            Order.objects.create(
+                order_number=f'FULLROOM{index}', child=child, thing=self.source,
+                term=self.term, status=6, expect_time=self.term.expect_time,
+                return_time=self.term.return_time,
+            )
+
+        slots = self.client.get('/CSAA/admin/permanentCourseChange/options', {
+            'student_id': self.student.id,
+            'source_lesson_id': self.source_lesson.id,
+            'source_date': '2026-10-06',
+            'effective_date': '2026-10-06',
+            'course': cpp.title,
+        }, **self.headers).json()
+        self.assertEqual(slots['code'], 0, slots)
+        same_slot = next(
+            option for option in slots['data']
+            if option['room_id'] == self.room.id and option['time_id'] == self.time.id
+        )
+        self.assertEqual(same_slot['remaining'], 1)
+
+        changed = self.change(
+            source_date='2026-10-06', effective_date='2026-10-06',
+            target_lesson_id='', target_room_id=self.room.id,
+            target_time_id=self.time.id, course=cpp.title,
+        )
+        self.assertEqual(changed['code'], 0, changed)
+        target_order = Order.objects.get(child=self.student, status=6, thing__title=cpp.title)
+        self.assertEqual(target_order.thing.tag_id, self.room.id)
+        self.assertEqual(target_order.thing.time_id, self.time.id)
+        self.assertEqual(_occupied_count(target_order.thing.thing_lesson.first(), dt.date(2026, 10, 6)), 4)
+
     def test_revert_restores_original_enrollment_after_explicit_cutoff(self):
         response = self.change()
         self.assertEqual(response['code'], 0)
